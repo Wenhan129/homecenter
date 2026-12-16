@@ -1,4 +1,4 @@
-"""Plain data types shared by slots, the pipeline and sinks."""
+"""Plain data types shared by the building blocks, the pipeline and the renderer."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ class Task:
 class Item:
     """One line of a brief section.
 
-    `key` identifies the underlying thing across slots and across days, so the
+    `key` identifies the underlying thing across sections and across days, so the
     pipeline can drop duplicates and tomorrow's brief can tell what carried over.
     Task items use "omnifocus:<task id>".
     """
@@ -43,6 +43,7 @@ class Item:
     url: str | None = None
     note: str | None = None
     tag: str | None = None  # a short label shown beside the title, e.g. the project
+    body: str | None = None  # longer text for a model to read; not shown
     urgent: bool = False  # the note deserves attention, e.g. overdue
     checkable: bool = False
     done: bool = False
@@ -51,9 +52,9 @@ class Item:
 
 @dataclass
 class Section:
-    """What one slot contributes to the brief."""
+    """One titled part of the brief."""
 
-    slot: str
+    name: str
     title: str
     items: list[Item] = field(default_factory=list)
     icon: str = ""

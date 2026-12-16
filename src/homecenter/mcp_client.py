@@ -112,7 +112,7 @@ class McpServer:
     `connect()` and `aclose()` must run in the same task (the MCP transport
     requires it), so connect up front rather than from inside a pipeline node.
     A server that cannot be reached does not stop the run: calls to it raise
-    McpError, which costs only the slots that needed it.
+    McpError, which costs only the sections that needed it.
     """
 
     def __init__(self, name: str, server: ServerConfig, data_dir: Path, *, interactive: bool = False):

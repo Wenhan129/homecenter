@@ -16,10 +16,10 @@ CREATE TABLE IF NOT EXISTS brief_runs (
 );
 CREATE TABLE IF NOT EXISTS brief_items (
     day TEXT NOT NULL,
-    slot TEXT NOT NULL,
+    section TEXT NOT NULL,
     key TEXT NOT NULL,
     title TEXT NOT NULL,
-    PRIMARY KEY (day, slot, key)
+    PRIMARY KEY (day, section, key)
 );
 """
 
@@ -49,20 +49,21 @@ class Store:
             )
             self._db.execute("DELETE FROM brief_items WHERE day = ?", (day,))
             self._db.executemany(
-                "INSERT OR IGNORE INTO brief_items (day, slot, key, title) VALUES (?, ?, ?, ?)",
-                [(day, s.slot, i.key, i.title) for s in brief.sections for i in s.items],
+                "INSERT OR IGNORE INTO brief_items (day, section, key, title) VALUES (?, ?, ?, ?)",
+                [(day, s.name, i.key, i.title) for s in brief.sections for i in s.items],
             )
 
-    def seen_keys(self, prefix: str) -> set[str]:
-        """Every item key with this prefix that any earlier brief listed."""
-        rows = self._db.execute("SELECT DISTINCT key FROM brief_items WHERE key LIKE ?", (prefix + "%",))
+    def seen_keys(self, before: date) -> set[str]:
+        """Every item key that a brief on an earlier day listed."""
+        rows = self._db.execute("SELECT DISTINCT key FROM brief_items WHERE day < ?", (before.isoformat(),))
         return {r[0] for r in rows}
 
-    def previous_brief_keys(self, before: date) -> set[str]:
-        """Item keys of the most recent brief before `before`."""
+    def previous_brief_keys(self, before: date, sections: list[str] | None = None) -> set[str]:
+        """Item keys of the most recent brief before `before`, optionally only some of its sections."""
         row = self._db.execute(
             "SELECT MAX(day) FROM brief_runs WHERE day < ?", (before.isoformat(),)
         ).fetchone()
         if not row or not row[0]:
             return set()
-        return {r[0] for r in self._db.execute("SELECT key FROM brief_items WHERE day = ?", (row[0],))}
+        rows = self._db.execute("SELECT section, key FROM brief_items WHERE day = ?", (row[0],))
+        return {key for section, key in rows if sections is None or section in sections}

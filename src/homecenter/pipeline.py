@@ -1,9 +1,10 @@
-"""The daily-brief pipeline as a LangGraph graph.
+"""The daily-brief flow as a LangGraph graph. It is a straight line:
 
-    collect -> derive -> publish -> record
+    fetch -> assemble -> publish -> record
 
-`collect` runs every slot concurrently; `derive` lets slots build on what the
-others found. One failing slot costs only its own section.
+`fetch` asks every source at once. `assemble` runs each section's steps, top
+to bottom, then fills the sections that gather from others. One failing
+section costs only itself.
 """
 
 from __future__ import annotations
@@ -16,83 +17,93 @@ from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
-from .model import Brief, Section
-from .sinks import Sink
-from .slots import Slot, SlotContext
+from .blocks import Context, Destination
+from .model import Brief, Item, Section
+from .sections import SectionSpec
 from .store import Store
 
 log = logging.getLogger(__name__)
 
 
 class BriefState(TypedDict, total=False):
+    fetched: dict[str, list[Item] | Exception]
     sections: dict[str, Section]
     brief: Brief
-    sink_ref: str | None
+    ref: str | None
 
 
 @dataclass
 class BriefRuntime:
     day: date
     title: str
-    slots: list[Slot]
-    ctx: SlotContext
-    sink: Sink
+    sections: list[SectionSpec]
+    ctx: Context
+    destination: Destination
     store: Store | None = None
 
 
-def _dedupe(slots: list[Slot], sections: dict[str, Section]) -> None:
-    """In display order, an exclusive slot's items are dropped from the slots after it."""
-    claimed: set[str] = set()
-    for slot in slots:
-        section = sections.get(slot.name)
-        if section is None or not slot.exclusive:
-            continue
-        section.items = [i for i in section.items if i.key not in claimed]
-        claimed.update(i.key for i in section.items)
-
-
 def build_brief_graph(rt: BriefRuntime):
-    async def _run(slot: Slot, hook, *args) -> Section | None:
+    async def fetch(state: BriefState) -> BriefState:
+        with_source = [s for s in rt.sections if s.source is not None]
+        results = await asyncio.gather(*(s.source.fetch(rt.ctx) for s in with_source), return_exceptions=True)
+        return {"fetched": {s.name: r for s, r in zip(with_source, results)}}
+
+    async def _finish(spec: SectionSpec, items: list[Item]) -> Section:
         try:
-            return await hook(*args)
+            for step in spec.steps:
+                items = await step.apply(items, rt.ctx)
+            return spec.section(items=items)
         except Exception as exc:
-            log.warning("slot %s failed: %s", slot.name, exc)
-            log.debug("slot %s traceback", slot.name, exc_info=True)
-            return slot.section(error=str(exc)[:200])
+            return _failed(spec, exc)
 
-    async def collect(state: BriefState) -> BriefState:
-        results = await asyncio.gather(*(_run(s, s.collect, rt.ctx) for s in rt.slots))
-        sections = {s.name: r for s, r in zip(rt.slots, results) if r is not None}
-        _dedupe(rt.slots, sections)
-        return {"sections": sections}
+    def _failed(spec: SectionSpec, exc: BaseException) -> Section:
+        log.warning("section %s failed: %s", spec.name, exc)
+        log.debug("section %s traceback", spec.name, exc_info=exc)
+        return spec.section(error=str(exc)[:200])
 
-    async def derive(state: BriefState) -> BriefState:
-        sections = dict(state["sections"])
-        collected = list(sections.values())
-        for slot in rt.slots:
-            derived = await _run(slot, slot.derive, rt.ctx, collected)
-            if derived is not None:
-                sections[slot.name] = derived
-        ordered = [sections[s.name] for s in rt.slots if s.name in sections]
+    async def assemble(state: BriefState) -> BriefState:
+        sections: dict[str, Section] = {}
+        claimed: set[str] = set()  # items a section above already shows
+        for spec in rt.sections:
+            if spec.gather:
+                continue
+            if spec.text is not None:
+                sections[spec.name] = spec.section(text=spec.text)
+                continue
+            got = state["fetched"][spec.name]
+            if isinstance(got, BaseException):
+                sections[spec.name] = _failed(spec, got)
+                continue
+            section = await _finish(spec, [i for i in got if i.key not in claimed])
+            if spec.exclusive:
+                claimed.update(i.key for i in section.items)
+            sections[spec.name] = section
+        for spec in rt.sections:
+            if not spec.gather:
+                continue
+            gathered: dict[str, Item] = {}
+            for name in spec.gather:
+                for item in sections[name].items:
+                    gathered.setdefault(item.key, item)
+            sections[spec.name] = await _finish(spec, list(gathered.values()))
+        ordered = [sections[s.name] for s in rt.sections]
         return {"sections": sections, "brief": Brief(day=rt.day, title=rt.title, sections=ordered)}
 
     async def publish(state: BriefState) -> BriefState:
         previous = rt.store.sink_ref(rt.day) if rt.store else None
-        return {"sink_ref": await rt.sink.publish(state["brief"], previous)}
+        return {"ref": await rt.destination.publish(state["brief"], previous, rt.ctx)}
 
     async def record(state: BriefState) -> BriefState:
         if rt.store:
-            rt.store.record_brief(state["brief"], state.get("sink_ref"))
+            rt.store.record_brief(state["brief"], state.get("ref"))
         return {}
 
     graph = StateGraph(BriefState)
-    for name, node in [("collect", collect), ("derive", derive), ("publish", publish), ("record", record)]:
+    names = ["fetch", "assemble", "publish", "record"]
+    for name, node in zip(names, [fetch, assemble, publish, record]):
         graph.add_node(name, node)
-    graph.add_edge(START, "collect")
-    graph.add_edge("collect", "derive")
-    graph.add_edge("derive", "publish")
-    graph.add_edge("publish", "record")
-    graph.add_edge("record", END)
+    for a, b in zip([START, *names], [*names, END]):
+        graph.add_edge(a, b)
     return graph.compile()
 
 

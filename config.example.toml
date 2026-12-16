@@ -19,46 +19,89 @@ preferences = ""
 
 [brief]
 title = "每日简报"
-sink = "craft"                 # "stdout" prints instead
 
-[brief.sink_options]           # how the page looks in Craft
+[brief.destination]            # 去向：简报发到哪
+type = "craft"                 # "stdout" 只打印
 theme = "start-of-the-day"     # any Craft page theme
 font = "system-rounded"        # system, system-serif, system-rounded, system-mono
 cover_query = "calm morning landscape"   # Unsplash search for the cover; "" for none
 
-# Slots appear in this order. Each `type` is a class in src/homecenter/slots;
-# `homecenter slots` lists them. A task shows only in the first slot that has it.
+# 简报由若干节组成，按这里的顺序显示。每一节 = 一个来源 + 一串加工步骤：
+#
+#   source = { type = "..." }   内容从哪来（`homecenter blocks` 列出全部类型）
+#   steps  = [ {...}, {...} ]   依次做什么：filter 筛、unseen 去掉看过的、
+#                               sort 排序、top 取前几条、llm 交给模型
+#   from   = ["节名", ...]      不取新内容，而是汇总别的节（代替 source）
+#   layout = "list" | "focus" | "cards" | "digest"   这一节的样子
+#
+# 排在上面的节已经列出的条目，下面的节不会重复。
 
-[[brief.slots]]
-type = "focus"                 # derived from the task slots below
-mode = "rules"                 # "llm" lets the model choose and explain
+[[brief.sections]]
+name = "focus"
+title = "今天先做这三件"
+icon = "🎯"
+layout = "focus"
+from = ["today", "carryover", "flagged", "next"]
+steps = [
+  { type = "sort", by = "urgency" },
+  { type = "top", n = 3 },
+]
+# 想让模型来挑并说明理由（需要 [llm] enabled），把 steps 换成：
+# steps = [
+#   { type = "llm", prompt = "挑出今天最应该先做的三件事，优先临近截止和拖延代价高的，各用一句话说明理由", limit = 3 },
+#   { type = "top", n = 3 },
+# ]
 
-[[brief.slots]]
-type = "omnifocus_today"
+[[brief.sections]]
+name = "today"
+title = "今天"
+icon = "📅"
+source = { type = "omnifocus" }
+steps = [
+  { type = "filter", any = [{ due = "today" }, { planned = "today" }] },
+  { type = "sort", by = "urgency" },
+]
 
-[[brief.slots]]
-type = "omnifocus_carryover"
+[[brief.sections]]
+name = "carryover"
+title = "遗留"
+icon = "⏳"
+source = { type = "omnifocus" }
+steps = [
+  { type = "filter", any = [{ due = "overdue" }, { planned = "overdue" }, { carried_from = ["today", "carryover"] }] },
+  { type = "sort", by = "urgency" },
+]
 
-[[brief.slots]]
-type = "omnifocus_flagged"
-limit = 5
+[[brief.sections]]
+name = "flagged"
+title = "已标记"
+icon = "🚩"
+source = { type = "omnifocus" }
+steps = [
+  { type = "filter", flagged = true, started = true },
+  { type = "sort", by = "urgency" },
+  { type = "top", n = 5 },
+]
 
-[[brief.slots]]
-type = "omnifocus_next"
-limit = 6
+[[brief.sections]]
+name = "next"
+title = "各项目下一步"
+icon = "➡️"
+source = { type = "omnifocus" }
+steps = [
+  { type = "filter", status = ["next"], started = true },
+  { type = "top", n = 6 },
+]
 
-# A news digest: the model reads the feeds and writes up what matters to you.
-# Needs [llm] enabled; without it this lists the newest headlines instead.
-# [[brief.slots]]
-# type = "digest"
+# 例：加一节新闻，不需要写代码，只是把现成的积木串起来。
+# 没开模型时 llm 那一步原样放行，这一节就是最新的几条标题。
+# [[brief.sections]]
 # title = "今日要闻"
-# feeds = ["https://example.com/feed.xml", "https://example.org/atom.xml"]
-# prompt = "我关心 AI 行业动态和加拿大本地新闻，跳过娱乐和体育。"
-# limit = 5
-
-# Plain headlines as link cards, no model involved.
-# [[brief.slots]]
-# type = "rss"
-# title = "今天要读"
-# feeds = ["https://example.com/feed.xml"]
-# limit = 5
+# icon = "📰"
+# layout = "digest"
+# source = { type = "rss", feeds = ["https://example.com/feed.xml", "https://example.org/atom.xml"] }
+# steps = [
+#   { type = "unseen" },
+#   { type = "llm", prompt = "挑出与 AI 和加拿大本地有关的，每条一句话概括；跳过娱乐和体育", limit = 5, rewrite = true },
+#   { type = "top", n = 5 },
+# ]

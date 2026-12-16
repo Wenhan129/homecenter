@@ -19,24 +19,13 @@ class ServerConfig:
 
 
 @dataclass(frozen=True)
-class SlotConfig:
-    """One entry of `[[brief.slots]]`: which slot type, and its own options."""
-
-    type: str
-    name: str
-    title: str | None
-    options: dict[str, Any]
-
-
-@dataclass(frozen=True)
 class Config:
     timezone: ZoneInfo
     data_dir: Path
     servers: dict[str, ServerConfig]
     brief_title: str
-    brief_sink: str
-    brief_sink_options: dict[str, Any]
-    slots: list[SlotConfig]
+    destination: dict[str, Any]  # {type = "craft", ...}; built by blocks.destinations
+    sections: list[dict[str, Any]]  # raw [[brief.sections]]; built by sections.build_sections
     llm: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -55,21 +44,6 @@ def _expand(value: str) -> str:
 def load_config(path: str | Path) -> Config:
     raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
     brief = raw.get("brief", {})
-    slots = []
-    for entry in brief.get("slots", []):
-        entry = dict(entry)
-        slot_type = entry.pop("type")
-        slots.append(
-            SlotConfig(
-                type=slot_type,
-                name=entry.pop("name", slot_type),
-                title=entry.pop("title", None),
-                options=entry,
-            )
-        )
-    names = [s.name for s in slots]
-    if len(names) != len(set(names)):
-        raise ValueError("brief.slots: two slots share a name; give one of them a `name`")
     return Config(
         timezone=ZoneInfo(raw.get("timezone", "America/Vancouver")),
         data_dir=Path(_expand(raw.get("data_dir", "data"))),
@@ -82,8 +56,7 @@ def load_config(path: str | Path) -> Config:
             for name, s in raw.get("servers", {}).items()
         },
         brief_title=brief.get("title", "每日简报"),
-        brief_sink=brief.get("sink", "craft"),
-        brief_sink_options=brief.get("sink_options", {}),
-        slots=slots,
+        destination=brief.get("destination", {"type": "craft"}),
+        sections=brief.get("sections", []),
         llm=raw.get("llm", {}),
     )

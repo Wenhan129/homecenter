@@ -61,7 +61,7 @@ class OmniFocus:
         self._open: list[Task] | None = None
 
     async def open_tasks(self) -> list[Task]:
-        """Every incomplete task. Fetched once per run and shared by all slots."""
+        """Every incomplete task. Fetched once per run and shared by all sections."""
         if self._open is None:
             text = await self._server.call(
                 "query_omnifocus", {"entity": "tasks", "fields": _FIELDS, "limit": 1000}
