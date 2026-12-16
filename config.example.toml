@@ -21,6 +21,11 @@ preferences = ""
 title = "每日简报"
 sink = "craft"                 # "stdout" prints instead
 
+[brief.sink_options]           # how the page looks in Craft
+theme = "start-of-the-day"     # any Craft page theme
+font = "system-rounded"        # system, system-serif, system-rounded, system-mono
+cover_query = "calm morning landscape"   # Unsplash search for the cover; "" for none
+
 # Slots appear in this order. Each `type` is a class in src/homecenter/slots;
 # `homecenter slots` lists them. A task shows only in the first slot that has it.
 

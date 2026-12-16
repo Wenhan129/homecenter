@@ -55,6 +55,9 @@ class SlotContext:
 class Slot:
     type: ClassVar[str] = ""
     default_title: ClassVar[str] = ""
+    icon: ClassVar[str] = ""
+    #: How sinks should present the section: "list", "focus" or "cards".
+    layout: ClassVar[str] = "list"
     #: Items of an exclusive slot are removed from the slots listed after it,
     #: so one task shows once. Derived summaries set this to False.
     exclusive: ClassVar[bool] = True
@@ -66,7 +69,7 @@ class Slot:
         self.limit: int | None = options.get("limit")
 
     def section(self, **kwargs: Any) -> Section:
-        return Section(slot=self.name, title=self.title, **kwargs)
+        return Section(slot=self.name, title=self.title, icon=self.icon, layout=self.layout, **kwargs)
 
     async def collect(self, ctx: SlotContext) -> Section | None:
         return None

@@ -23,6 +23,8 @@ class Focus(Slot):
     """Options: `count` (default 3), `mode` = "rules" (default) or "llm"."""
 
     default_title = "今天先做这三件"
+    icon = "🎯"
+    layout = "focus"
     exclusive = False
 
     async def derive(self, ctx: SlotContext, sections: list[Section]) -> Section | None:
@@ -39,7 +41,8 @@ class Focus(Slot):
         if not picks:
             picks = [(i, None) for i in sorted(candidates, key=lambda i: _rule_score(i, ctx.day))[:count]]
         items = [
-            Item(key=i.key, title=i.title, url=i.url, note=reason or i.note, task=i.task)
+            Item(key=i.key, title=i.title, url=i.url, note=reason or i.note, tag=i.tag,
+                 urgent=i.urgent and not reason, task=i.task)
             for i, reason in picks
         ]
         return self.section(items=items)

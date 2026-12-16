@@ -44,6 +44,8 @@ class Rss(Slot):
     """Latest headlines. Options: `feeds` (list of URLs), `limit` (per slot, default 5)."""
 
     default_title = "今天要读"
+    icon = "📰"
+    layout = "cards"
 
     async def collect(self, ctx: SlotContext) -> Section:
         limit = self.limit or 5

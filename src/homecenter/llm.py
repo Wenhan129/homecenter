@@ -30,7 +30,9 @@ class Llm:
     async def pick_focus(self, candidates: list[Item], day: date, count: int) -> list[tuple[Item, str]]:
         """Choose the `count` tasks to do first, each with a one-line reason."""
         listing = "\n".join(
-            f"{n}. {item.title}" + (f"（{item.note}）" if item.note else "")
+            f"{n}. {item.title}"
+            + (f" [{item.tag}]" if item.tag else "")
+            + (f"（{item.note}）" if item.note else "")
             for n, item in enumerate(candidates, 1)
         )
         prompt = (

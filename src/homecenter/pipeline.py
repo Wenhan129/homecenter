@@ -1,6 +1,6 @@
 """The daily-brief pipeline as a LangGraph graph.
 
-    collect -> derive -> render -> publish -> record
+    collect -> derive -> publish -> record
 
 `collect` runs every slot concurrently; `derive` lets slots build on what the
 others found. One failing slot costs only its own section.
@@ -17,7 +17,6 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from .model import Brief, Section
-from .render import render_brief
 from .sinks import Sink
 from .slots import Slot, SlotContext
 from .store import Store
@@ -28,7 +27,6 @@ log = logging.getLogger(__name__)
 class BriefState(TypedDict, total=False):
     sections: dict[str, Section]
     brief: Brief
-    markdown: str
     sink_ref: str | None
 
 
@@ -78,13 +76,9 @@ def build_brief_graph(rt: BriefRuntime):
         ordered = [sections[s.name] for s in rt.slots if s.name in sections]
         return {"sections": sections, "brief": Brief(day=rt.day, title=rt.title, sections=ordered)}
 
-    async def render(state: BriefState) -> BriefState:
-        numbered = frozenset(s.name for s in rt.slots if s.type == "focus")
-        return {"markdown": render_brief(state["brief"], numbered)}
-
     async def publish(state: BriefState) -> BriefState:
         previous = rt.store.sink_ref(rt.day) if rt.store else None
-        return {"sink_ref": await rt.sink.publish(state["brief"], state["markdown"], previous)}
+        return {"sink_ref": await rt.sink.publish(state["brief"], previous)}
 
     async def record(state: BriefState) -> BriefState:
         if rt.store:
@@ -92,13 +86,11 @@ def build_brief_graph(rt: BriefRuntime):
         return {}
 
     graph = StateGraph(BriefState)
-    for name, node in [("collect", collect), ("derive", derive), ("render", render),
-                       ("publish", publish), ("record", record)]:
+    for name, node in [("collect", collect), ("derive", derive), ("publish", publish), ("record", record)]:
         graph.add_node(name, node)
     graph.add_edge(START, "collect")
     graph.add_edge("collect", "derive")
-    graph.add_edge("derive", "render")
-    graph.add_edge("render", "publish")
+    graph.add_edge("derive", "publish")
     graph.add_edge("publish", "record")
     graph.add_edge("record", END)
     return graph.compile()

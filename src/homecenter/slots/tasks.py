@@ -8,11 +8,21 @@ from ..model import Item, Section, Task
 from .base import Slot, SlotContext, register
 
 
-def task_item(task: Task, note: str | None = None) -> Item:
-    if note is None and task.due:
-        note = f"截止 {task.due.month}/{task.due.day}"
-    title = task.name if not task.project or task.is_project_root else f"{task.name} · {task.project}"
-    return Item(key=f"omnifocus:{task.id}", title=title, url=task.url, note=note, checkable=True, task=task)
+def task_item(task: Task, day: date) -> Item:
+    note, urgent = None, False
+    if task.due:
+        late = (day - task.due).days
+        if late > 0:
+            note, urgent = f"逾期 {late} 天", True
+        elif late == 0:
+            note, urgent = "今天截止", True
+        else:
+            note = f"截止 {task.due.month}/{task.due.day}"
+    tag = task.project if task.project and not task.is_project_root else None
+    return Item(
+        key=f"omnifocus:{task.id}", title=task.name, url=task.url, note=note,
+        tag=tag, urgent=urgent, checkable=True, task=task,
+    )
 
 
 def _started(task: Task, day: date) -> bool:
@@ -30,7 +40,7 @@ class _TaskSlot(Slot):
     async def collect(self, ctx: SlotContext) -> Section:
         tasks = [t for t in await ctx.omnifocus.open_tasks() if not t.is_project_root]
         chosen = sorted(self.select(tasks, ctx), key=_by_urgency)
-        return self.section(items=[task_item(t) for t in chosen[: self.limit]])
+        return self.section(items=[task_item(t, ctx.day) for t in chosen[: self.limit]])
 
 
 @register("omnifocus_today")
@@ -38,6 +48,7 @@ class Today(_TaskSlot):
     """Due today or planned for today."""
 
     default_title = "今天"
+    icon = "☀️"
 
     def select(self, tasks, ctx):
         return [t for t in tasks if t.due == ctx.day or t.planned == ctx.day]
@@ -48,6 +59,7 @@ class Carryover(_TaskSlot):
     """Overdue, or listed in the previous brief and still open."""
 
     default_title = "遗留"
+    icon = "⏳"
 
     def select(self, tasks, ctx):
         previous = ctx.store.previous_brief_keys(ctx.day) if ctx.store else set()
@@ -65,6 +77,7 @@ class Flagged(_TaskSlot):
     """Flagged tasks that can be started."""
 
     default_title = "已标记"
+    icon = "🚩"
 
     def select(self, tasks, ctx):
         return [t for t in tasks if t.flagged and _started(t, ctx.day)]
@@ -75,6 +88,7 @@ class NextActions(_TaskSlot):
     """The next action of each project: fills the brief on days with few dated tasks."""
 
     default_title = "各项目下一步"
+    icon = "➡️"
 
     def select(self, tasks, ctx):
         return [t for t in tasks if t.status == "next" and _started(t, ctx.day)]

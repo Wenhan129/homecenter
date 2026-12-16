@@ -42,6 +42,8 @@ class Item:
     title: str
     url: str | None = None
     note: str | None = None
+    tag: str | None = None  # a short label shown beside the title, e.g. the project
+    urgent: bool = False  # the note deserves attention, e.g. overdue
     checkable: bool = False
     done: bool = False
     task: Task | None = None
@@ -54,6 +56,8 @@ class Section:
     slot: str
     title: str
     items: list[Item] = field(default_factory=list)
+    icon: str = ""
+    layout: str = "list"  # "list", "focus" (highlighted, numbered) or "cards" (link previews)
     text: str | None = None
     error: str | None = None
 

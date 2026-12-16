@@ -7,7 +7,7 @@ from homecenter.config import load_config
 from homecenter.connectors.omnifocus import parse_tasks
 from homecenter.model import Brief, Item, Section
 from homecenter.pipeline import BriefRuntime, run_brief
-from homecenter.render import render_brief
+from homecenter.render import render_craft_blocks, render_markdown, summary_line
 from homecenter.slots import Slot, SlotContext, build_slot, register, slot_types
 from homecenter.slots.feeds import parse_feed
 from homecenter.store import Store
@@ -35,8 +35,8 @@ class CaptureSink:
     def __init__(self):
         self.published = []
 
-    async def publish(self, brief, markdown, previous_ref):
-        self.published.append((markdown, previous_ref))
+    async def publish(self, brief, previous_ref):
+        self.published.append((render_markdown(brief), previous_ref))
         return f"page-{len(self.published)}"
 
 
@@ -83,8 +83,8 @@ async def test_focus_is_shown_first_and_ranks_by_due_date():
     state, sink = await _run(slots)
     assert _ids(state, "focus") == ["aaaaaaaaaa3", "aaaaaaaaaa2", "aaaaaaaaaa5"]
     markdown = sink.published[0][0]
-    assert markdown.startswith("## 今天先做这三件\n\n1. [续签驾照 · 家务](omnifocus:///task/aaaaaaaaaa3)")
-    assert "- [ ] [付水费 · 家务](omnifocus:///task/aaaaaaaaaa2)（截止 12/16）" in markdown
+    assert markdown.startswith("## 🎯 今天先做这三件\n\n1. [续签驾照](omnifocus:///task/aaaaaaaaaa3) · 家务（逾期 6 天）")
+    assert "- [ ] [付水费](omnifocus:///task/aaaaaaaaaa2) · 家务（今天截止）" in markdown
 
 
 async def test_yesterdays_unfinished_items_carry_over_and_rerun_replaces_the_page():
@@ -108,7 +108,7 @@ async def test_a_failing_slot_costs_only_its_own_section():
 
     state, sink = await _run(_slots("test_boom", "omnifocus_today"))
     assert state["sections"]["test_boom"].error == "feed unreachable"
-    assert "这一节没取到：feed unreachable" in sink.published[0][0]
+    assert "⚠️ 这一节没取到：feed unreachable" in sink.published[0][0]
     assert _ids(state, "omnifocus_today") == ["aaaaaaaaaa2", "aaaa-aaa_a6"]
 
 
@@ -131,13 +131,44 @@ def test_unknown_slot_type_names_the_known_ones():
         build_slot("nope", "nope", None, {})
 
 
-def test_render_skips_empty_sections_and_marks_done_items():
+def test_markdown_skips_empty_sections_and_marks_done_items():
     brief = Brief(DAY, "t", [
         Section("a", "空的"),
         Section("b", "任务", items=[Item("k", "做完的", checkable=True, done=True)]),
     ])
-    assert render_brief(brief) == "## 任务\n\n- [x] 做完的"
-    assert render_brief(Brief(DAY, "t", [])) == "今天没有要列的内容。"
+    assert render_markdown(brief) == "## 任务\n\n- [x] 做完的"
+    assert render_markdown(Brief(DAY, "t", [])) == "今天没有要列的内容。"
+
+
+async def test_craft_rendering_uses_callouts_tags_tasks_and_cards():
+    slots = _slots("focus", "omnifocus_today", "omnifocus_carryover")
+    state, _ = await _run(slots)
+    brief = state["brief"]
+    brief.sections.append(Section("news", "今天要读", layout="cards", items=[Item("rss:1", "A", url="https://x/a")]))
+    assert summary_line(brief) == "12月16日 周三 · 今天 2 · 遗留 1"
+    blocks = render_craft_blocks(brief)
+    assert blocks[0] == {"type": "text", "textStyle": "caption", "textAlignment": "center",
+                         "markdown": "12月16日 周三 · 今天 2 · 遗留 1"}
+    first_pick = blocks[2]
+    assert first_pick["decorations"] == ["callout"] and first_pick["color"] == "#F59E0B"
+    assert first_pick["markdown"].startswith("**1.** [**续签驾照**](omnifocus:///task/aaaaaaaaaa3) <highlight")
+    assert blocks[3]["textStyle"] == "caption" and blocks[3]["markdown"] == "逾期 6 天"
+    tasks = [b for b in blocks if b.get("listStyle") == "task"]
+    assert [t["taskInfo"] for t in tasks] == [{"state": "todo"}] * 3
+    # the same project always gets the same tag colour; urgent notes are highlighted
+    water, licence = tasks[0]["markdown"], tasks[2]["markdown"]
+    tag = water[water.index("<highlight"): water.index("</highlight>")]
+    assert "家务" in tag and tag in licence
+    assert 'color="#FFD9D6"' in water and "今天截止" in water
+    assert [b["type"] for b in blocks].count("line") == 3
+    assert blocks[-1] == {"type": "richUrl", "url": "https://x/a"}
+
+
+def test_craft_rendering_escapes_brackets_in_task_names():
+    brief = Brief(DAY, "t", [Section("s", "今天", items=[
+        Item("k", "[import/x] Review [ABC-1]", url="omnifocus:///task/x", checkable=True)])])
+    task = render_craft_blocks(brief)[-1]
+    assert task["markdown"] == "[\\[import/x\\] Review \\[ABC-1\\]](omnifocus:///task/x)"
 
 
 def test_parse_feed_handles_rss_and_atom():
