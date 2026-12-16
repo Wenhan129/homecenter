@@ -21,6 +21,16 @@ class _Picks(BaseModel):
     picks: list[_Pick]
 
 
+class _Story(BaseModel):
+    number: int
+    title: str
+    summary: str
+
+
+class _Stories(BaseModel):
+    stories: list[_Story]
+
+
 class Llm:
     def __init__(self, model: str = DEFAULT_MODEL, preferences: str = ""):
         self._client = anthropic.AsyncAnthropic()
@@ -57,3 +67,34 @@ class Llm:
                 seen.add(pick.number)
                 chosen.append((candidates[pick.number - 1], pick.reason))
         return chosen[:count]
+
+    async def digest(self, entries: list, instruction: str, limit: int) -> list[tuple[int, str, str]]:
+        """Pick up to `limit` feed entries and write each up. Returns (entry index, title, summary)."""
+        listing = "\n\n".join(
+            f"{n}. [{e.source}] {e.title}\n{e.summary}" for n, e in enumerate(entries, 1)
+        )
+        prompt = (
+            f"下面是今天从几个来源抓到的 {len(entries)} 条内容。请为我整理一份简报：\n"
+            f"- 最多选 {limit} 条，按重要程度排序；同一件事多个来源都报道了只留一条。\n"
+            "- 每条给一个中文标题和一段不超过 60 字的中文概括，只根据给出的内容写，不要补充别处的信息。\n"
+            "- 用编号指代原条目。\n"
+            + (f"\n我的要求：{instruction}\n" if instruction else "")
+            + (f"我的偏好：{self._preferences}\n" if self._preferences else "")
+            + "\n"
+            + listing
+        )
+        response = await self._client.messages.parse(
+            model=self._model,
+            max_tokens=4000,
+            messages=[{"role": "user", "content": prompt}],
+            output_format=_Stories,
+        )
+        if response.stop_reason == "refusal" or response.parsed_output is None:
+            raise RuntimeError(f"model returned no digest (stop_reason={response.stop_reason})")
+        chosen: list[tuple[int, str, str]] = []
+        seen: set[int] = set()
+        for story in response.parsed_output.stories:
+            if 1 <= story.number <= len(entries) and story.number not in seen:
+                seen.add(story.number)
+                chosen.append((story.number - 1, story.title.strip(), story.summary.strip()))
+        return chosen[:limit]

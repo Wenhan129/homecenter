@@ -9,7 +9,8 @@ from homecenter.model import Brief, Item, Section
 from homecenter.pipeline import BriefRuntime, run_brief
 from homecenter.render import render_craft_blocks, render_markdown, summary_line
 from homecenter.slots import Slot, SlotContext, build_slot, register, slot_types
-from homecenter.slots.feeds import parse_feed
+from homecenter.slots import feeds
+from homecenter.slots.feeds import FeedEntry, parse_feed
 from homecenter.store import Store
 
 DAY = date(2026, 12, 16)
@@ -175,8 +176,66 @@ def test_parse_feed_handles_rss_and_atom():
     rss = "<rss><channel><item><title>A</title><link>https://x/a</link></item></channel></rss>"
     atom = ('<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>B</title>'
             '<link href="https://x/b"/></entry></feed>')
-    assert parse_feed(rss) == [("A", "https://x/a")]
-    assert parse_feed(atom) == [("B", "https://x/b")]
+    assert parse_feed(rss, "x") == [FeedEntry("A", "https://x/a", "", "x")]
+    assert parse_feed(atom) == [FeedEntry("B", "https://x/b")]
+
+
+def test_parse_feed_turns_html_descriptions_into_plain_text():
+    rss = ("<rss><channel><item><title>A &amp; B</title><link>https://x/a</link>"
+           "<description>&lt;p&gt;First   line.&lt;/p&gt;&lt;img src='x'/&gt; Second.</description>"
+           "</item></channel></rss>")
+    assert parse_feed(rss) == [FeedEntry("A & B", "https://x/a", "First line. Second.")]
+
+
+ENTRIES = [
+    FeedEntry("Old story", "https://x/old", "seen before", "x.com"),
+    FeedEntry("Model released", "https://x/model", "A lab released a model.", "x.com"),
+    FeedEntry("Transit strike", "https://y/strike", "Buses stop Monday.", "y.ca"),
+    FeedEntry("Celebrity news", "https://y/celeb", "Gossip.", "y.ca"),
+]
+
+
+class FakeLlm:
+    def __init__(self):
+        self.calls = []
+
+    async def digest(self, entries, instruction, limit):
+        self.calls.append(([e.link for e in entries], instruction, limit))
+        return [(1, "公交罢工", "周一起公交停运。"), (0, "新模型发布", "某实验室发布了新模型。")]
+
+
+async def _digest(monkeypatch, llm, **options):
+    async def fake_fetch(urls, per_feed):
+        return ENTRIES
+
+    monkeypatch.setattr(feeds, "fetch_entries", fake_fetch)
+    store = Store(":memory:")
+    store.record_brief(Brief(date(2026, 12, 15), "t", [Section("d", "x", items=[Item("rss:https://x/old", "Old")])]), None)
+    slot = build_slot("digest", "digest", None, {"feeds": ["https://x/feed"], **options})
+    sink = CaptureSink()
+    ctx = SlotContext(day=DAY, store=store, llm=llm)
+    state = await run_brief(BriefRuntime(DAY, "t", [slot], ctx, sink, store))
+    return state["sections"]["digest"], sink.published[0][0], state["brief"]
+
+
+async def test_digest_sends_unseen_stories_and_the_users_prompt_to_the_model(monkeypatch):
+    llm = FakeLlm()
+    section, markdown, brief = await _digest(monkeypatch, llm, prompt="只要本地新闻", limit=2)
+    assert llm.calls == [(["https://x/model", "https://y/strike", "https://y/celeb"], "只要本地新闻", 2)]
+    assert [(i.title, i.url, i.note, i.tag) for i in section.items] == [
+        ("公交罢工", "https://y/strike", "周一起公交停运。", "y.ca"),
+        ("新模型发布", "https://x/model", "某实验室发布了新模型。", "x.com"),
+    ]
+    assert markdown == "## 📰 今日要闻\n\n- **公交罢工** · y.ca\n  周一起公交停运。\n- **新模型发布** · x.com\n  某实验室发布了新模型。"
+    blocks = render_craft_blocks(brief)
+    assert blocks[2]["markdown"].startswith("[**公交罢工**](https://y/strike) <highlight")
+    assert blocks[3] == {"type": "text", "markdown": "周一起公交停运。", "indentationLevel": 1}
+
+
+async def test_digest_without_a_model_lists_the_newest_unseen_headlines(monkeypatch):
+    section, _, _ = await _digest(monkeypatch, None, limit=2)
+    assert [i.title for i in section.items] == ["Model released", "Transit strike"]
+    assert all(i.note is None for i in section.items)
 
 
 def test_example_config_loads_with_secrets_from_the_environment(monkeypatch):

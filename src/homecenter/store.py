@@ -53,6 +53,11 @@ class Store:
                 [(day, s.slot, i.key, i.title) for s in brief.sections for i in s.items],
             )
 
+    def seen_keys(self, prefix: str) -> set[str]:
+        """Every item key with this prefix that any earlier brief listed."""
+        rows = self._db.execute("SELECT DISTINCT key FROM brief_items WHERE key LIKE ?", (prefix + "%",))
+        return {r[0] for r in rows}
+
     def previous_brief_keys(self, before: date) -> set[str]:
         """Item keys of the most recent brief before `before`."""
         row = self._db.execute(

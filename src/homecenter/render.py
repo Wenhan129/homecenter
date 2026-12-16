@@ -52,8 +52,13 @@ def render_markdown(brief: Brief) -> str:
         if section.text:
             block.append(section.text)
         if section.items:
-            numbered = section.layout == "focus"
-            block.append("\n".join(_md_line(i, n if numbered else None) for n, i in enumerate(section.items, 1)))
+            if section.layout == "digest":
+                block.append("\n".join(
+                    f"- **{i.title}**" + (f" · {i.tag}" if i.tag else "") + (f"\n  {i.note}" if i.note else "")
+                    for i in section.items))
+            else:
+                numbered = section.layout == "focus"
+                block.append("\n".join(_md_line(i, n if numbered else None) for n, i in enumerate(section.items, 1)))
         parts.append("\n\n".join(block))
     return "\n\n".join(parts) or "今天没有要列的内容。"
 
@@ -115,6 +120,10 @@ def _section_blocks(section: Section) -> list[dict]:
                 blocks.append(_callout(item.note, _FOCUS, textStyle="caption"))
         elif section.layout == "cards" and item.url:
             blocks.append({"type": "richUrl", "url": item.url})
+        elif section.layout == "digest":
+            blocks.append({"type": "text", "markdown": _label(item, bold=True)})
+            if item.note:
+                blocks.append({"type": "text", "markdown": item.note, "indentationLevel": 1})
         elif item.checkable:
             blocks.append({
                 "type": "text", "listStyle": "task",

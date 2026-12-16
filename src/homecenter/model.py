@@ -57,7 +57,7 @@ class Section:
     title: str
     items: list[Item] = field(default_factory=list)
     icon: str = ""
-    layout: str = "list"  # "list", "focus" (highlighted, numbered) or "cards" (link previews)
+    layout: str = "list"  # "list", "focus", "cards" (link previews) or "digest" (title plus summary)
     text: str | None = None
     error: str | None = None
 

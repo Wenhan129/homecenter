@@ -56,7 +56,7 @@ class Slot:
     type: ClassVar[str] = ""
     default_title: ClassVar[str] = ""
     icon: ClassVar[str] = ""
-    #: How sinks should present the section: "list", "focus" or "cards".
+    #: How sinks should present the section: "list", "focus", "cards" or "digest".
     layout: ClassVar[str] = "list"
     #: Items of an exclusive slot are removed from the slots listed after it,
     #: so one task shows once. Derived summaries set this to False.

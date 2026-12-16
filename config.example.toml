@@ -47,6 +47,16 @@ limit = 5
 type = "omnifocus_next"
 limit = 6
 
+# A news digest: the model reads the feeds and writes up what matters to you.
+# Needs [llm] enabled; without it this lists the newest headlines instead.
+# [[brief.slots]]
+# type = "digest"
+# title = "今日要闻"
+# feeds = ["https://example.com/feed.xml", "https://example.org/atom.xml"]
+# prompt = "我关心 AI 行业动态和加拿大本地新闻，跳过娱乐和体育。"
+# limit = 5
+
+# Plain headlines as link cards, no model involved.
 # [[brief.slots]]
 # type = "rss"
 # title = "今天要读"
