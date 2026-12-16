@@ -1,0 +1,69 @@
+"""Plain data types shared by slots, the pipeline and sinks."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+
+
+@dataclass(frozen=True)
+class Task:
+    """One OmniFocus task, as much of it as the brief needs."""
+
+    id: str
+    name: str
+    project: str = ""
+    status: str = ""
+    flagged: bool = False
+    due: date | None = None
+    planned: date | None = None
+    defer: date | None = None
+
+    @property
+    def is_project_root(self) -> bool:
+        # OmniFocus lists a project's root task with the project's own name.
+        return bool(self.project) and self.name == self.project
+
+    @property
+    def url(self) -> str:
+        return f"omnifocus:///task/{self.id}"
+
+
+@dataclass(frozen=True)
+class Item:
+    """One line of a brief section.
+
+    `key` identifies the underlying thing across slots and across days, so the
+    pipeline can drop duplicates and tomorrow's brief can tell what carried over.
+    Task items use "omnifocus:<task id>".
+    """
+
+    key: str
+    title: str
+    url: str | None = None
+    note: str | None = None
+    checkable: bool = False
+    done: bool = False
+    task: Task | None = None
+
+
+@dataclass
+class Section:
+    """What one slot contributes to the brief."""
+
+    slot: str
+    title: str
+    items: list[Item] = field(default_factory=list)
+    text: str | None = None
+    error: str | None = None
+
+    @property
+    def is_empty(self) -> bool:
+        return not self.items and not self.text and not self.error
+
+
+@dataclass
+class Brief:
+    day: date
+    title: str
+    sections: list[Section] = field(default_factory=list)

@@ -1,0 +1,49 @@
+# Copy to config.toml. Secrets come from the environment, never from this file.
+
+timezone = "America/Vancouver"
+data_dir = "data"
+
+[servers.omnifocus]
+url = "https://omnifocus.luckycoffee.cc/mcp"
+auth = "oauth"                 # run `homecenter login omnifocus` once
+# The server only accepts approved redirect addresses; set the one you allowed:
+# redirect_uri = "http://localhost:8765/callback"
+
+[servers.craft]
+url = "${CRAFT_MCP_URL}"       # the Craft MCP link is itself the key
+
+[llm]
+enabled = false                # true needs ANTHROPIC_API_KEY
+model = "claude-haiku-5-5"
+preferences = ""
+
+[brief]
+title = "每日简报"
+sink = "craft"                 # "stdout" prints instead
+
+# Slots appear in this order. Each `type` is a class in src/homecenter/slots;
+# `homecenter slots` lists them. A task shows only in the first slot that has it.
+
+[[brief.slots]]
+type = "focus"                 # derived from the task slots below
+mode = "rules"                 # "llm" lets the model choose and explain
+
+[[brief.slots]]
+type = "omnifocus_today"
+
+[[brief.slots]]
+type = "omnifocus_carryover"
+
+[[brief.slots]]
+type = "omnifocus_flagged"
+limit = 5
+
+[[brief.slots]]
+type = "omnifocus_next"
+limit = 6
+
+# [[brief.slots]]
+# type = "rss"
+# title = "今天要读"
+# feeds = ["https://example.com/feed.xml"]
+# limit = 5
