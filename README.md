@@ -4,6 +4,7 @@
 
 - [产品需求](docs/PRD.md)
 - [架构](docs/ARCHITECTURE.md)
+- [交接说明](docs/HANDOFF.md)：接手开发先读这一页
 
 做两件事：一件事分发到多个 app，以及让各处的同一件事保持同步。
 
