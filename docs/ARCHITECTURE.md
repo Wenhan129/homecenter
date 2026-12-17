@@ -6,18 +6,7 @@
 
 这个项目做两件事：**一件事分发到多个 app**，以及**让各处的同一件事保持同步**。两件事中间靠一本**账**连着：分发时记下「这几处是同一件事」，同步时按这本账去对。
 
-```
-            ┌──────────── 分发 dispatch ────────────┐
-  进来一段话 → 识别种类 → 按规则准备动作 → 确认一次 → 各 app 各建一条
-                                                        │ 记下关联
-                                                        ▼
-                                                 ┌─────────────┐
-                                                 │  账 ledger   │  一件事 ↔ 它在各 app 里的那几条
-                                                 └─────────────┘
-                                                        ▲ 读关联，写回新状态
-            ┌──────────── 同步 sync（心跳）──────────┐  │
-  每隔几分钟 → 看各 app 现在的状态 → 和账上的比 → 把变化写到其他 app
-```
+![全景](diagrams/overview.png)
 
 往里加东西只有两个口子：
 
@@ -90,6 +79,8 @@ actions = [
 
 ## 分发
 
+![分发的例子](diagrams/dispatch.png)
+
 `Dispatcher.handle(text, source=...)` 走完整条路：
 
 1. **去重**：带 `source`（如 `gmail:<邮件 ID>`）的，同一个来源只处理一次。
@@ -99,6 +90,8 @@ actions = [
 5. **执行并记账**：逐个 app 创建，成功的记一条关联。某个 app 失败不影响其他；失败的动作存进 `pending`，下次 `sync` 时重试。
 
 ## 同步：心跳
+
+![心跳](diagrams/heartbeat.png)
 
 `heartbeat(ledger, apps, today, priority)` 一次做四步，全程不调用模型：
 
@@ -175,6 +168,8 @@ actions = [
 - **定时**：心跳和每天的简报现在要手动运行（`homecenter sync`、`homecenter brief`），还没有常驻进程和部署。
 - **事件带动的同步**，以及 OmniFocus 和 Craft 之外的适配器。
 - **重复任务**：OmniFocus 里完成一个重复任务后的行为还没对着真实数据验证过。
+
+图的源文件在 `docs/diagrams/`：改 `build.py` 后运行 `python build.py && node render.cjs` 重新生成。
 
 ## 运行
 
