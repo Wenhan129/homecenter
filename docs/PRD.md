@@ -270,7 +270,11 @@ n8n（流程自动化）和 Hermes Agent（自托管的对话 agent）已经能�
 | 部署 | 我的服务器上有 connector | 官方托管 | 官方托管 | | |
 | 无人值守访问 | 待确认访问地址 | 可以，链接即密钥 | 需要 OAuth，先人工授权一次 | 需要 OAuth | 需要装应用 |
 
-- OmniFocus 的 MCP 地址是 `https://omnifocus.luckycoffee.cc/mcp`，用 OAuth 鉴权，支持刷新令牌。它只接受**已批准的回调地址**：用默认的 localhost 回调注册客户端被拒绝了。要让 orchestrator 登录，需要先在服务器上批准一个回调地址。
+- OmniFocus 的 MCP 地址是 `https://omnifocus.luckycoffee.cc/mcp`，用 OAuth 鉴权，支持刷新令牌（访问令牌 1 小时，刷新令牌 60 天，每次刷新换新）。它只接受**已批准的回调地址**，默认只有 claude.ai 的。
+- **怎么批准回调地址（还没做，不急）**：在运行 OmniFocus 连接器的地方设环境变量 `OMNIFOCUS_HTTP_ALLOWED_REDIRECTS`，逗号分隔，然后重启。每个地址必须是 https；设了会覆盖默认值，所以要把 claude.ai 的一起写上：
+  `https://claude.ai/api/mcp/auth_callback,https://omnifocus.luckycoffee.cc/homecenter/callback`。
+  再在 homecenter 的 `config.toml` 的 `[servers.omnifocus]` 里把 `redirect_uri` 设成第二个地址，运行 `homecenter login omnifocus`，登录后把浏览器地址栏里的完整网址粘贴回终端（那个地址显示「找不到页面」是正常的）。
+- 探查时在 OmniFocus 服务器上留下了一个名为 "probe" 的未登录客户端注册，无害，会被自动清理；也可以从状态文件 `~/.config/omnifocus-mcp/http-state.json` 的 `clients` 里删掉。
 - OmniFocus 的查询结果是每个任务一行文字，不是 JSON，代码按行解析。
 - Heptabase 的 MCP 可以按时间戳筛选卡片、读取内容，没有专门的任务对象。它的 OAuth 令牌能维持多久没有查到，接入时要实测。
 - Slack 在 Claude 里的 connector 目前处于需要重新连接的状态。
@@ -291,7 +295,7 @@ n8n（流程自动化）和 Hermes Agent（自托管的对话 agent）已经能�
 
 ## 9. 待定问题
 
-1. OmniFocus 服务器批准哪个回调地址给 orchestrator 用？
+1. （做法已知，见第 7 节，等我有空时去设）OmniFocus 服务器批准回调地址。在这之前，读真实任务和同步的实测都做不了。
 2. 简报里各节的条数上限怎么分配？
 3. Telegram bot 识别错了，怎么纠正？
 4. Gmail 里哪类邮件算「需要处理」？
