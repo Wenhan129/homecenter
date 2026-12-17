@@ -1,6 +1,8 @@
-"""The one model call the `llm` step makes. Everything else is plain code."""
+"""The two places a model is used: recognising what came in, and the brief's `llm` step."""
 
 from __future__ import annotations
+
+from datetime import date
 
 import anthropic
 from pydantic import BaseModel
@@ -18,6 +20,16 @@ class _Pick(BaseModel):
 
 class _Picks(BaseModel):
     picks: list[_Pick]
+
+
+class _Field(BaseModel):
+    name: str
+    value: str
+
+
+class _Recognised(BaseModel):
+    kind: str
+    fields: list[_Field]
 
 
 def listing(items: list[Item]) -> str:
@@ -69,3 +81,25 @@ class Llm:
                 seen.add(pick.number)
                 chosen.append((pick.number - 1, pick.title.strip(), pick.note.strip()))
         return chosen[:limit]
+
+    async def recognise(self, text: str, kinds: list, today: date) -> tuple[str, dict[str, str]]:
+        """Decide which kind of thing `text` is and pull out that kind's fields."""
+        catalogue = "\n".join(
+            f"- {k.name}：{k.describe or k.name}。要提取的字段：{', '.join(k.fields)}" for k in kinds)
+        request = (
+            f"今天是 {today.isoformat()}。下面是我收到或记下的一段内容。请判断它属于哪个种类，"
+            "并提取该种类列出的字段。\n\n种类：\n" + catalogue + "\n\n"
+            "规则：kind 填种类的名字；拿不准就填 todo。fields 里只填上面列出的字段名；"
+            "日期写成 YYYY-MM-DD，相对日期按今天换算；内容里没有的字段不要编，直接省略；"
+            "title 写成一句简短的、以动词开头的话。\n\n内容：\n" + text
+        )
+        response = await self._client.messages.parse(
+            model=self._model,
+            max_tokens=1000,
+            messages=[{"role": "user", "content": request}],
+            output_format=_Recognised,
+        )
+        if response.stop_reason == "refusal" or response.parsed_output is None:
+            raise RuntimeError(f"model returned nothing usable (stop_reason={response.stop_reason})")
+        out = response.parsed_output
+        return out.kind.strip(), {f.name: f.value.strip() for f in out.fields if f.value.strip()}

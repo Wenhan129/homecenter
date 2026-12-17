@@ -4,182 +4,136 @@
 
 ## 一句话
 
-没有「新闻模块」「邮件模块」这种专用功能。只有四类通用**积木**，一条**流程**就是在配置里把它们串成一条直线：
-
-| 积木 | 回答的问题 | 现有的 |
-|---|---|---|
-| 来源 source | 内容从哪来 | `omnifocus`、`rss` |
-| 加工 step | 对内容做什么 | `filter`、`unseen`、`sort`、`top`、`llm` |
-| 去向 destination | 结果发到哪 | `craft`、`stdout` |
-| 触发 trigger | 什么时候跑 | 还没做；现在靠命令行手动跑 |
-
-每日简报是第一条流程：
+这个项目做两件事：**一件事分发到多个 app**，以及**让各处的同一件事保持同步**。两件事中间靠一本**账**连着：分发时记下「这几处是同一件事」，同步时按这本账去对。
 
 ```
-  每一节： 来源 ──▶ 加工 ──▶ 加工 ──▶ …  ┐
-  每一节： 来源 ──▶ 加工 ──▶ …           ├──▶ 一份简报 ──▶ 去向 ──▶ 记录
-  汇总节： 取自别的节 ──▶ 加工 ──▶ …     ┘                (Craft)   (SQLite)
+            ┌──────────── 分发 dispatch ────────────┐
+  进来一段话 → 识别种类 → 按规则准备动作 → 确认一次 → 各 app 各建一条
+                                                        │ 记下关联
+                                                        ▼
+                                                 ┌─────────────┐
+                                                 │  账 ledger   │  一件事 ↔ 它在各 app 里的那几条
+                                                 └─────────────┘
+                                                        ▲ 读关联，写回新状态
+            ┌──────────── 同步 sync（心跳）──────────┐  │
+  每隔几分钟 → 看各 app 现在的状态 → 和账上的比 → 把变化写到其他 app
 ```
 
-想加内容（比如新闻）不需要写代码：加一节，选一个来源，串几个加工步骤。想接一个新 app 才需要写代码，而且只写一个来源类，现有的加工步骤和去向直接能用在它上面。
+往里加东西只有两个口子：
 
-流程只能是一条直线，不做分支和循环。这是故意的：配置要能一眼看懂。
+- **接一个 app**：在 `apps/` 里写一个适配器类，三个方法。
+- **加一个种类**：在配置里写一条 `[[kinds]]`，不改代码。
+
+每日简报是建在这上面的一个功能：它把今天的任务放到 Craft，并把每个任务块登记进账，所以简报里的勾选能和 OmniFocus 同步。
 
 ## 目录
 
 ```
 src/homecenter/
-  model.py          Task / Item / Section / Brief，各层之间传的数据
-  config.py         读 config.toml；密钥从环境变量取
-  store.py          SQLite：每天的简报列了什么、发布到了哪
-  mcp_client.py     连一个 MCP server、调工具；OAuth 登录和令牌保存
-  connectors/       每个 app 一个：把 MCP 工具包成 Python 方法
+  apps/             每个 app 一个适配器
+    base.py         适配器要会的三件事；Link（一件事在一个 app 里的那一条）
     omnifocus.py
     craft.py
-  blocks/           积木
-    registry.py     注册表：类型名 → 类；配置里的选项就是类的构造参数
-    sources.py      来源
-    steps.py        加工
-    destinations.py 去向
-  sections.py       简报的一节：一个来源加一串加工，或者汇总别的节
-  render.py         Brief → 纯 Markdown，或带样式的 Craft 块
-  llm.py            `llm` 步骤用的那一次模型调用
-  pipeline.py       LangGraph 流程：fetch → assemble → publish → record
+  ledger.py         账：SQLite。things / links / pending，以及简报记录
+  kinds.py          种类：从配置读规则，把识别出的字段填进各 app 的动作
+  dispatch.py       分发：识别 → 计划 → 确认 → 执行 → 记关联；失败的排队重试
+  sync.py           心跳：看 → 比 → 传 → 记
+  llm.py            用模型的两处：识别，和简报里的 llm 步骤
+  brief/            每日简报
+    blocks/         简报的积木：来源、加工、去向
+    sections.py     简报的一节
+    pipeline.py     LangGraph 流程：fetch → assemble → publish → record
+    render.py       Brief → Markdown，或带样式的 Craft 块
+  mcp_client.py     连一个 MCP server；OAuth 登录和令牌保存
+  config.py         读 config.toml；密钥从环境变量取
   cli.py            命令行入口
 ```
 
-依赖方向只有一个：`cli → pipeline → sections → blocks → connectors → mcp_client`。来源不知道去向是谁，去向不知道内容从哪来。
+核心是 `apps/`、`ledger.py`、`kinds.py`、`dispatch.py`、`sync.py` 这五处，加起来几百行。`dispatch` 和 `sync` 只认识 `apps/base.py` 里的接口，不知道任何具体的 app；测试里用的全是假 app。
 
-## 各层之间传的是什么
+## 适配器：接一个 app
 
-所有积木之间只传一种东西：`Item` 的列表。一个 `Item` 是简报里的一行：
+```python
+class App(Protocol):
+    name: str
+    async def create(self, payload: dict) -> Link          # 分发用：建一条
+    async def states(self, links: list[Link]) -> dict[str, str]   # 同步用：这些条目现在的状态
+    async def set_state(self, changes: list[tuple[Link, str]]) -> set[str]   # 同步用：写入新状态，返回没写成的
+```
 
-| 字段 | 含义 |
+- 状态只有三种：`open`、`done`、`gone`。每个 app 自己的说法由适配器翻译（Craft 的 todo/done/canceled，OmniFocus 的 completed/dropped）。
+- `states` 要用尽量少的请求。OmniFocus 一次取回全部未完成任务；只有账上的任务不在其中时，才多问一次「最近完成或放弃的」。Craft 每个简报页一次请求。
+- 说不准的不要说：`states` 里没出现的条目，心跳这一轮不碰它。只有确定不在了才报 `gone`。
+- `create` 收到不认识的键要报错，这样种类规则里写错的键会被发现。
+
+写好之后在 `cli.py` 的 `ADAPTERS` 里登记一行，配置里加 `[servers.<名字>]`，它就能出现在任何种类的 `actions` 里，也自动参加同步。
+
+## 种类：加一种事
+
+```toml
+[[kinds]]
+name = "bill"
+describe = "需要我付款的账单：水电、信用卡、订阅"     # 给模型看，用来识别
+fields = ["payee", "amount", "due", "link"]           # 要提取的字段
+title = "付{payee}"                                   # 这件事在账上和确认消息里叫什么
+actions = [
+  { app = "omnifocus", title = "付{payee}", due = "{due}", note = "{amount} {link}" },
+  { app = "ynab", payee = "{payee}", amount = "{amount}", date = "{due}" },
+]
+```
+
+- 每个 action 除 `app` 之外的键交给那个 app 的适配器，值里的 `{字段}` 用识别结果替换；替换后为空的键不设置。
+- 多于一个 action 的种类默认先确认一次，`confirm = true / false` 可以指定。
+- 不写任何种类时内置一个 `todo`：一句话进 OmniFocus 收件箱，不确认。
+- 模型认不出种类时按 `todo` 处理。没开模型时一律按 `todo`，原话当标题。
+- 种类里写了不存在的 app，会在启动时报错。
+
+## 分发
+
+`Dispatcher.handle(text, source=...)` 走完整条路：
+
+1. **去重**：带 `source`（如 `gmail:<邮件 ID>`）的，同一个来源只处理一次。
+2. **识别**：模型判断种类并提取字段。这是唯一调用模型的地方。
+3. **计划**：种类规则把字段填成每个 app 的动作。
+4. **确认**：需要确认的，把整个计划交给一个回调，回一次是或否。命令行里是终端提问；以后 Telegram 接的是同一个回调。
+5. **执行并记账**：逐个 app 创建，成功的记一条关联。某个 app 失败不影响其他；失败的动作存进 `pending`，下次 `sync` 时重试。
+
+## 同步：心跳
+
+`heartbeat(ledger, apps, today, priority)` 一次做四步，全程不调用模型：
+
+1. **看**：每个 app 一次请求，取账上那些条目现在的状态。只看还在同步范围内、且至少有两处副本的事。
+2. **比**：和账上记的上次状态比。变了的副本里，取 `priority` 最靠前的 app 的状态为准（默认 OmniFocus）。
+3. **传**：把这个状态写到其余不一致的副本，每个 app 一批。
+4. **记**：一件事的所有副本都一致了，才把新状态记进账。
+
+第 4 步放在最后，是为了写失败时不丢变化：账没更新，下一次心跳还会看到同一个变化再传一次。几种情况的处理：
+
+| 情况 | 处理 |
 |---|---|
-| `key` | 这个东西的身份，跨节、跨天不变。任务是 `omnifocus:<任务 ID>`，文章是 `rss:<链接>` |
-| `title`、`url` | 显示的标题和链接 |
-| `tag` | 标题旁的小标签：任务的项目、文章的来源站点 |
-| `note` | 标题后的说明：截止情况，或模型写的一句话 |
-| `body` | 给模型读的较长原文，不显示 |
-| `checkable`、`done` | 是否是可勾选的任务 |
-| `task` | 如果来自 OmniFocus，带着原任务的日期、状态、是否标记 |
+| 某个 app 这次连不上 | 跳过它，其余照常；它的变化留到下次 |
+| 写入失败 | 不记账，下次重试；先改的那一边不会被改回去 |
+| 两边都改了且不一样 | `priority` 靠前的赢 |
+| 一处副本不见了 | 记为 `gone`，以后不再看它；**不会**把「删除」传给其他 app |
+| 状态说不准 | 这一轮不动 |
+| 账上没变化但几处不一致 | 按 `priority` 靠前的修复 |
 
-因为大家说同一种话，任何加工步骤都能接在任何来源后面。
+同步范围：每条关联有一个「同步到哪天」。简报里的任务块同步到简报当天为止，第二天的新简报会重新登记；OmniFocus 那一条没有期限。
 
-## 简报的一节
+现在只同步「完成 / 未完成」。PRD 里说的另一种同步「事件带动」（如付款到账 → 任务完成）还没做，打算作为种类规则的一部分加进来。
 
-配置里每个 `[[brief.sections]]` 是一节。它的内容有三种来法，必须且只能选一种：
+## 每日简报
 
-```toml
-source = { type = "omnifocus" }     # 从一个来源取
-from   = ["today", "flagged"]       # 汇总别的节已经选出的条目
-text   = "固定的一句话"              # 固定文字
-```
+简报是 `brief/` 下的一条 LangGraph 直线流程：
 
-然后是 `steps`，按写的顺序依次执行。其余的键：`title`（必填）、`name`（给别的节引用，默认等于标题）、`icon`、`layout`（`list` 普通列表、`focus` 重点提示框、`cards` 链接卡片、`digest` 标题加概括）、`exclusive`。
+1. `fetch`：所有来源同时取。
+2. `assemble`：从上到下执行每一节的加工步骤（同时去重），再填用 `from` 汇总的节。
+3. `publish`：交给去向（Craft 或终端）。
+4. `record`：记下这份简报列了什么；再读回发布的页面，把每个任务块和它对应的 OmniFocus 任务登记进账。
 
-规则：
+同一天重新发布会整页替换，所以 `homecenter brief` 在发布前先跑一次心跳，把旧页面上勾过的带回 OmniFocus。
 
-- **显示顺序就是配置里的顺序。**
-- **一个条目只出现一次。** 上面的节列出的条目，会先从下面的节的输入里拿掉，再执行下面那一节的步骤，所以 `top` 取到的条数是去重之后的。用 `from` 汇总的节不占用条目（「今天先做这三件」里的任务，在「今天」里仍然出现）。想让某一节不占用，设 `exclusive = false`。
-- **一节出错只影响它自己**，那一节显示一行错误，其余照常。
-- **配置写错会在开始前报出来**，指明是哪一节、哪个积木、哪个选项，不会跑到一半才发现，也不会悄悄忽略拼错的选项。
-
-### 例：今天
-
-```toml
-[[brief.sections]]
-name = "today"
-title = "今天"
-source = { type = "omnifocus" }
-steps = [
-  { type = "filter", any = [{ due = "today" }, { planned = "today" }] },
-  { type = "sort", by = "urgency" },
-]
-```
-
-### 例：新闻（不写代码）
-
-```toml
-[[brief.sections]]
-title = "今日要闻"
-layout = "digest"
-source = { type = "rss", feeds = ["https://example.com/feed.xml"] }
-steps = [
-  { type = "unseen" },
-  { type = "llm", prompt = "挑出与 AI 和加拿大本地有关的，每条一句话概括", limit = 5, rewrite = true },
-  { type = "top", n = 5 },
-]
-```
-
-## 现有的积木
-
-`homecenter blocks` 会列出当前注册的全部类型和选项，以它为准。
-
-### 来源
-
-| 类型 | 给出什么 | 选项 |
-|---|---|---|
-| `omnifocus` | 全部未完成的任务（一次运行只取一次，各节共用） | `include_project_roots` |
-| `rss` | 几个 RSS/Atom 源的最新条目；个别源失败会跳过 | `feeds`、`per_feed` |
-
-### 加工
-
-| 类型 | 做什么 | 选项 |
-|---|---|---|
-| `filter` | 只留符合全部条件的 | `due`/`planned`（`today`、`overdue`、`upcoming`、`any`、`none`）、`flagged`、`status`、`started`、`tags`、`exclude_tags`、`carried_from`（上一份简报里这些节列过的）、`any`（几组条件满足一组即可） |
-| `unseen` | 去掉以前的简报里出现过的 | 无 |
-| `sort` | 排序 | `by`：`urgency`（截止早的在前，其次已标记的）或 `title` |
-| `top` | 只留前 n 条 | `n` |
-| `llm` | 把条目和你写的要求交给模型，由它挑选、排序、加一句说明 | `prompt`、`limit`、`rewrite`（是否允许改写标题：新闻用 `true`，任务用 `false`） |
-
-### 去向
-
-去向实现一个方法：`publish(brief, previous_ref, ctx) -> ref`，自己决定怎么渲染。返回的 `ref` 存进 SQLite，同一天再跑时传回来，去向据此替换旧内容而不是重复追加。
-
-| 类型 | 做什么 | 选项 |
-|---|---|---|
-| `craft` | 写成当天每日笔记顶部的一张卡片页；重跑时替换旧页 | `theme`、`font`、`cover_query`、`parent` |
-| `stdout` | 打印成纯 Markdown，`--dry-run` 用它 | 无 |
-
-## 加一个积木
-
-一个积木是一个注册了类型名的类。**配置里的选项就是构造函数的参数**，所以选项写错会直接报错。
-
-接一个新 app（来源）：
-
-```python
-# src/homecenter/blocks/sources.py
-@sources.register("heptabase_cards")
-class HeptabaseCards:
-    """Cards changed recently. Narrow them down with steps."""
-
-    def __init__(self, days: int = 7):
-        self.days = days
-
-    async def fetch(self, ctx: Context) -> list[Item]:
-        cards = await ctx.heptabase.recent_cards(self.days)
-        return [Item(key=f"heptabase:{c.id}", title=c.title, url=c.url, body=c.text) for c in cards]
-```
-
-加一种加工：
-
-```python
-# src/homecenter/blocks/steps.py
-@steps.register("dedupe_titles")
-class DedupeTitles:
-    """Drop items whose title repeats an earlier one."""
-
-    async def apply(self, items, ctx):
-        seen, kept = set(), []
-        for item in items:
-            if item.title not in seen:
-                seen.add(item.title)
-                kept.append(item)
-        return kept
-```
-
-写完就能在配置里用 `{ type = "heptabase_cards", days = 3 }` 和 `{ type = "dedupe_titles" }`，不用改别处。如果新 app 说的是 MCP，另在 `connectors/` 里加一个把工具包成方法的类，并在 `Context` 上加一个字段。
+每一节的写法（来源 + 加工步骤）和全部积木见 `config.example.toml` 里的注释，或运行 `homecenter blocks`。规则：显示顺序即配置顺序；一个条目只出现一次，上面的节占了，下面的节不再列；一节出错只影响它自己；配置写错在开始前报出来。
 
 ## 简报在 Craft 里的样子
 
@@ -200,41 +154,27 @@ class DedupeTitles:
 
 简报里的任务是真正的 Craft 任务块，链接里带 OmniFocus 任务 ID，后面的双向同步靠这个 ID 对应两边。
 
-## 流程
-
-`pipeline.py` 用 LangGraph 把四步连成一条线：
-
-1. `fetch`：所有来源同时取。
-2. `assemble`：从上到下执行每一节的步骤（同时去重），再填用 `from` 汇总的节。
-3. `publish`：交给去向。
-4. `record`：把这份简报列了什么记进 SQLite，供明天的 `unseen` 和 `carried_from` 用。
-
-选 LangGraph 是为了后面的收集流程，那里需要中途停下来等我在 Telegram 上确认，再接着跑。
-
-## 模型在哪里用
-
-只有 `llm` 步骤会调用模型，要求是你在配置里写的那句 `prompt`。没开模型或调用失败时，这一步原样放行，那一节照常出现，所以后面通常跟一个 `top` 来限制条数。默认配置完全不调用模型。
-
 ## 连接与鉴权
 
 - 每个 MCP server 在配置的 `[servers.<名字>]` 下，`auth` 是 `none` 或 `oauth`。
 - OAuth：运行一次 `homecenter login <名字>`，在浏览器里授权，之后令牌存在 `data/tokens/<名字>.json`（权限 600），无人值守运行时自动续期。
-- 连不上的 server 不会让整次运行失败，只会让依赖它的节显示错误。
+- 连不上的 server 不会让整次运行失败，只会让依赖它的部分跳过或显示错误。
 
-## 以后怎么长
+## 模型在哪里用
 
-这些还没有代码，先记下打算怎么放，免得到时候改动现有结构。
+两处，都可以关掉：
 
-**更多流程，同一套积木。** 收集（F2–F4）也是一条直线：来源（Telegram 消息、Gmail、Slack）→ 加工（`llm` 提炼待办、去掉处理过的）→ 去向（Telegram 确认 → OmniFocus 收件箱）。届时要加的是几个来源、一两个去向，以及让流程在等确认时停下来；加工步骤大多复用现有的。配置会从现在的单个 `[brief]` 变成多条命名的流程。
+- **识别**：分发时判断种类、提取字段。每件事一次。
+- **简报的 `llm` 步骤**：按你在配置里写的要求挑选和概括。
 
-**触发。** 每条流程配一个触发：定时（简报每天 7 点）、收到消息（Telegram）、轮询（Gmail、Slack）。
+没开模型或调用失败时，识别退回 `todo`，`llm` 步骤原样放行。心跳从不调用模型。
 
-**同步不是流程，是另一种东西。** 双向同步没有「来源到去向」的方向，所以不硬塞进上面的模型，单独设计：
+## 还没做的
 
-- 每个 app 一个**同步适配器**，只有两个能力：列出它那边的任务和勾选状态；把某个任务设为完成或未完成。
-- 一段共用的**比对逻辑**：拿两边现在的状态和 SQLite 里上次同步时的状态比，判断是哪边改的；两边都改了以 OmniFocus 为准。
-- 配置里写的是「哪两个适配器之间同步」。以后要加 Heptabase 或别的 app，只加一个适配器，比对逻辑不动。
-- 两边靠 `Item.key` 对应，这也是简报里每个任务块都带着 OmniFocus 任务 ID 的原因。
+- **入口**：现在只有命令行的 `homecenter add`。Telegram、Gmail、Slack 都还没接；它们接的是同一个 `Dispatcher.handle`。
+- **定时**：心跳和每天的简报现在要手动运行（`homecenter sync`、`homecenter brief`），还没有常驻进程和部署。
+- **事件带动的同步**，以及 OmniFocus 和 Craft 之外的适配器。
+- **重复任务**：OmniFocus 里完成一个重复任务后的行为还没对着真实数据验证过。
 
 ## 运行
 
@@ -242,9 +182,10 @@ class DedupeTitles:
 uv sync
 cp config.example.toml config.toml
 export CRAFT_MCP_URL='...'            # Craft 的 MCP 链接
-uv run homecenter login omnifocus     # 只需一次
-uv run homecenter blocks              # 列出全部积木和它们的选项
-uv run homecenter brief --dry-run     # 打印，不发布
+uv run homecenter login omnifocus     # 只需一次；先按 PRD 第 7 节批准回调地址
+uv run homecenter add "周五前交报告"   # 分发一件事
+uv run homecenter sync                # 跑一次心跳
+uv run homecenter brief --dry-run     # 打印简报，不发布
 uv run homecenter brief               # 发布到 Craft
 uv run pytest
 ```

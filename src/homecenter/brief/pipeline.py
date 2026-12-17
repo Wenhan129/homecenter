@@ -4,7 +4,8 @@
 
 `fetch` asks every source at once. `assemble` runs each section's steps, top
 to bottom, then fills the sections that gather from others. One failing
-section costs only itself.
+section costs only itself. `record` also links each published task to the
+item it came from, which is what lets the heartbeat sync them.
 """
 
 from __future__ import annotations
@@ -13,14 +14,15 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import date
+from dataclasses import replace
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
 from .blocks import Context, Destination
-from .model import Brief, Item, Section
+from ..model import Brief, Item, Section
 from .sections import SectionSpec
-from .store import Store
+from ..ledger import Ledger
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +32,7 @@ class BriefState(TypedDict, total=False):
     sections: dict[str, Section]
     brief: Brief
     ref: str | None
+    previous_ref: str | None
 
 
 @dataclass
@@ -39,7 +42,7 @@ class BriefRuntime:
     sections: list[SectionSpec]
     ctx: Context
     destination: Destination
-    store: Store | None = None
+    ledger: Ledger | None = None
 
 
 def build_brief_graph(rt: BriefRuntime):
@@ -90,12 +93,31 @@ def build_brief_graph(rt: BriefRuntime):
         return {"sections": sections, "brief": Brief(day=rt.day, title=rt.title, sections=ordered)}
 
     async def publish(state: BriefState) -> BriefState:
-        previous = rt.store.sink_ref(rt.day) if rt.store else None
-        return {"ref": await rt.destination.publish(state["brief"], previous, rt.ctx)}
+        previous = rt.ledger.sink_ref(rt.day) if rt.ledger else None
+        ref = await rt.destination.publish(state["brief"], previous, rt.ctx)
+        return {"ref": ref, "previous_ref": previous}
 
     async def record(state: BriefState) -> BriefState:
-        if rt.store:
-            rt.store.record_brief(state["brief"], state.get("ref"))
+        if not rt.ledger:
+            return {}
+        brief, ref, previous = state["brief"], state.get("ref"), state.get("previous_ref")
+        rt.ledger.record_brief(brief, ref)
+        # Tell the ledger where each task now also lives, so sync can keep the copies in step.
+        placed = getattr(rt.destination, "placed", None)
+        if placed is None or ref is None:
+            return {}
+        try:
+            copies = await placed(brief, ref, rt.ctx)
+        except Exception as exc:
+            log.warning("could not read back the published brief; its tasks will not sync: %s", exc)
+            return {}
+        titles = {i.key: i.title for s in brief.sections for i in s.items}
+        for key, link in copies:
+            app, _, item_ref = key.partition(":")
+            thing = rt.ledger.thing_for(app, item_ref, kind="todo", title=titles.get(key, ""))
+            rt.ledger.link(replace(link, thing_id=thing), sync_until=rt.day)
+        if previous and previous != ref:
+            rt.ledger.drop_container(copies[0][1].app if copies else "craft", previous)
         return {}
 
     graph = StateGraph(BriefState)

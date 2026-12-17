@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .blocks import Source, Step, sources, steps
-from .model import Section
+from ..model import Section
 
 LAYOUTS = ("list", "focus", "cards", "digest")
 _KEYS = {"name", "title", "icon", "layout", "source", "from", "text", "steps", "exclusive"}

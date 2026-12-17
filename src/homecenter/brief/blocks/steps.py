@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import date
 from typing import Any, Protocol
 
-from ..model import Item
+from ...model import Item
 from .registry import Context, Registry
 
 log = logging.getLogger(__name__)
@@ -79,9 +79,9 @@ class Filter:
         return all(checks)
 
     def _carried(self, ctx: Context) -> set[str]:
-        if ctx.store is None:
+        if ctx.ledger is None:
             return set()
-        return ctx.store.previous_brief_keys(ctx.day, self.carried_from)
+        return ctx.ledger.previous_brief_keys(ctx.day, self.carried_from)
 
     async def apply(self, items, ctx):
         return [i for i in items if self.matches(i, ctx)]
@@ -92,9 +92,9 @@ class Unseen:
     """Drop items that any earlier brief already showed."""
 
     async def apply(self, items, ctx):
-        if ctx.store is None:
+        if ctx.ledger is None:
             return items
-        seen = ctx.store.seen_keys(before=ctx.day)
+        seen = ctx.ledger.seen_keys(before=ctx.day)
         return [i for i in items if i.key not in seen]
 
 

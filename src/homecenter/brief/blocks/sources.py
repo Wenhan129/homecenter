@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import httpx2
 
-from ..model import Item, Task
+from ...model import Item, Task
 from .registry import Context, Registry
 
 

@@ -18,9 +18,9 @@ class Context:
     """What blocks may use during one run. Built once and shared."""
 
     day: date
-    omnifocus: Any = None  # connectors.omnifocus.OmniFocus
-    craft: Any = None  # connectors.craft.Craft
-    store: Any = None  # store.Store
+    omnifocus: Any = None  # apps.omnifocus.OmniFocus
+    craft: Any = None  # apps.craft.Craft
+    ledger: Any = None  # ledger.Ledger
     llm: Any = None  # llm.Llm, or None when no model is configured
 
 

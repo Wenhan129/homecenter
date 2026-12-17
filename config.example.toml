@@ -17,6 +17,37 @@ enabled = false                # true needs ANTHROPIC_API_KEY
 model = "claude-haiku-5-5"
 preferences = ""
 
+# ---------------------------------------------------------------- 分发
+# 一个「种类」说明一种事怎么认、提取什么、分发到哪些 app。
+# 不写任何种类时，内置一个 todo：一句话 → OmniFocus 收件箱。
+# 每个 action 的 app 是上面 [servers.*] 里的名字；其余键由那个 app 的适配器解释，
+# 值里的 {字段名} 会被识别出的内容替换，替换后为空的键不设置。
+#
+# [[kinds]]
+# name = "todo"
+# describe = "普通待办：一件要做的事"
+# fields = ["title", "due"]
+# actions = [
+#   { app = "omnifocus", title = "{title}", due = "{due}", note = "{source}" },
+# ]
+#
+## 例：一件事分发到两个 app（需要先写一个 ynab 适配器，现在还没有）。
+## 涉及多个 app 的种类默认先确认一次；也可以用 confirm = true / false 指定。
+# [[kinds]]
+# name = "bill"
+# describe = "需要我付款的账单：水电、信用卡、订阅"
+# fields = ["payee", "amount", "due", "link"]
+# title = "付{payee}"
+# actions = [
+#   { app = "omnifocus", title = "付{payee}", due = "{due}", note = "{amount} {link}" },
+#   { app = "ynab", payee = "{payee}", amount = "{amount}", date = "{due}" },
+# ]
+
+# ---------------------------------------------------------------- 同步
+[sync]
+priority = ["omnifocus"]       # 两边同时改了同一件事时，排在前面的 app 说了算
+
+# ---------------------------------------------------------------- 简报
 [brief]
 title = "每日简报"
 

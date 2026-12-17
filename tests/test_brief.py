@@ -5,17 +5,17 @@ import pytest
 import tomllib
 
 from homecenter.config import load_config
-from homecenter.connectors.omnifocus import parse_tasks
+from homecenter.apps.omnifocus import parse_tasks
 from homecenter.model import Brief, Item, Section
-from homecenter.pipeline import BriefRuntime, run_brief
-from homecenter.render import render_craft_blocks, render_markdown, summary_line
-from homecenter.blocks import Context, destinations, sources, steps
+from homecenter.brief.pipeline import BriefRuntime, run_brief
+from homecenter.brief.render import render_craft_blocks, render_markdown, summary_line
+from homecenter.brief.blocks import Context, destinations, sources, steps
 import sys
-from homecenter.blocks.sources import parse_feed
-from homecenter.sections import build_sections
+from homecenter.brief.blocks.sources import parse_feed
+from homecenter.brief.sections import build_sections
 
-sources_module = sys.modules["homecenter.blocks.sources"]  # the package attribute of that name is the registry
-from homecenter.store import Store
+sources_module = sys.modules["homecenter.brief.blocks.sources"]  # the package attribute of that name is the registry
+from homecenter.ledger import Ledger
 
 DAY = date(2026, 12, 16)
 
@@ -69,7 +69,7 @@ def _sections(*names, extra=()):
 
 async def _run(sections, store=None, day=DAY, llm=None):
     sink = CaptureSink()
-    ctx = Context(day=day, omnifocus=FakeOmniFocus(), store=store, llm=llm)
+    ctx = Context(day=day, omnifocus=FakeOmniFocus(), ledger=store, llm=llm)
     state = await run_brief(BriefRuntime(day, "每日简报", sections, ctx, sink, store))
     return state, sink
 
@@ -105,7 +105,7 @@ async def test_a_limit_counts_after_duplicates_are_removed():
 
 
 async def test_yesterdays_unfinished_items_carry_over_and_rerun_replaces_the_page():
-    store = Store(":memory:")
+    store = Ledger(":memory:")
     sections = _sections("today", "carryover", "next")
     await _run(sections, store)
     _, sink = await _run(sections, store)  # same day again
@@ -118,7 +118,7 @@ async def test_yesterdays_unfinished_items_carry_over_and_rerun_replaces_the_pag
 
 
 async def test_carried_from_alone_follows_only_the_named_sections():
-    store = Store(":memory:")
+    store = Ledger(":memory:")
     spec = [{"title": "下一步", "name": "next", "source": {"type": "omnifocus"},
              "steps": [{"type": "filter", "status": ["next"], "started": True}]},
             {"title": "昨天的下一步", "source": {"type": "omnifocus"}, "exclusive": False,
@@ -269,7 +269,7 @@ async def _news(monkeypatch, llm):
         return FEEDS[url]  # the third feed is unreachable: KeyError
 
     monkeypatch.setattr(sources_module, "http_get", fake_get)
-    store = Store(":memory:")
+    store = Ledger(":memory:")
     store.record_brief(Brief(date(2026, 12, 15), "t", [Section("d", "x", items=[Item("rss:https://x/old", "Old")])]), None)
     state, sink = await _run(build_sections([NEWS]), store, llm=llm)
     return state["sections"]["news"], sink.published[0][0], state["brief"]
@@ -325,16 +325,25 @@ def test_example_config_loads_with_secrets_from_the_environment(monkeypatch):
     assert cfg.servers["omnifocus"].auth == "oauth"
     assert [s.name for s in build_sections(cfg.sections)] == ["focus", "today", "carryover", "flagged", "next"]
     assert type(destinations.build(cfg.destination, "brief.destination")).__name__ == "CraftPage"
+    assert cfg.sync_priority == ["omnifocus"] and cfg.kinds == []
     with pytest.raises(ValueError, match="destination 'craft'.*colour"):
         destinations.build({"type": "craft", "colour": "red"}, "brief.destination")
 
 
-def test_the_commented_news_example_in_the_config_is_valid():
+def test_the_commented_examples_in_the_config_are_valid():
     text = (Path(__file__).parent.parent / "config.example.toml").read_text(encoding="utf-8")
-    start = text.index("# [[brief.sections]]")
-    example = "\n".join(line.removeprefix("# ").removeprefix("#") for line in text[start:].splitlines())
-    (spec,) = build_sections(tomllib.loads(example)["brief"]["sections"])
+    def uncommented(start, end=None):
+        lines = text[text.index(start): text.index(end) if end else None].splitlines()
+        code = [l if l.startswith("##") else l.removeprefix("# ").removeprefix("#") for l in lines]
+        return tomllib.loads("\n".join(code))
+
+    (spec,) = build_sections(uncommented("# [[brief.sections]]")["brief"]["sections"])
     assert [type(s).__name__ for s in spec.steps] == ["Unseen", "AskModel", "Top"]
+    from homecenter.kinds import TODO, load_kinds
+
+    kinds = load_kinds(uncommented("# [[kinds]]", "# ---------------------------------------------------------------- 同步")["kinds"])
+    assert kinds["todo"] == TODO  # the commented example is exactly the built-in one
+    assert [a["app"] for a in kinds["bill"].actions] == ["omnifocus", "ynab"]
 
 
 def test_config_refuses_an_unset_secret(monkeypatch):

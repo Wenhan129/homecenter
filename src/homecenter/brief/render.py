@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 from zlib import crc32
 
-from .model import Brief, Item, Section
+from ..model import Brief, Item, Section
 
 _WEEKDAYS = "一二三四五六日"
 

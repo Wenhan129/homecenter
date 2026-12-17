@@ -27,6 +27,9 @@ class Config:
     destination: dict[str, Any]  # {type = "craft", ...}; built by blocks.destinations
     sections: list[dict[str, Any]]  # raw [[brief.sections]]; built by sections.build_sections
     llm: dict[str, Any] = field(default_factory=dict)
+    kinds: list[dict[str, Any]] = field(default_factory=list)  # raw [[kinds]]; built by kinds.load_kinds
+    # On a sync conflict the app listed first wins.
+    sync_priority: list[str] = field(default_factory=lambda: ["omnifocus"])
 
     @property
     def db_path(self) -> Path:
@@ -59,4 +62,6 @@ def load_config(path: str | Path) -> Config:
         destination=brief.get("destination", {"type": "craft"}),
         sections=brief.get("sections", []),
         llm=raw.get("llm", {}),
+        kinds=raw.get("kinds", []),
+        sync_priority=raw.get("sync", {}).get("priority", ["omnifocus"]),
     )

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from ..connectors.craft import PageStyle
-from ..model import Brief
+from ...apps.base import Link
+from ...apps.craft import PageStyle
+from ...model import Brief
 from ..render import render_craft_blocks, render_markdown
 from .registry import Context, Registry
 
@@ -14,6 +15,9 @@ class Destination(Protocol):
     async def publish(self, brief: Brief, previous_ref: str | None, ctx: Context) -> str | None:
         """Publish and return a reference that a later run can use to replace it."""
         ...
+
+    # Optional: `placed(brief, ref, ctx) -> [(item key, Link)]` reports the copies of
+    # checkable items this destination created, so they can be kept in sync.
 
 
 destinations: Registry[Destination] = Registry("destination")
@@ -53,3 +57,15 @@ class CraftPage:
         return await ctx.craft.add_page(
             brief.title, render_craft_blocks(brief), day=brief.day, parent=self._parent, style=self._style
         )
+
+    async def placed(self, brief, ref, ctx) -> list[tuple[str, Link]]:
+        """Which task block on the page is which item: matched by the item's link."""
+        blocks = await ctx.craft.page_tasks(ref)
+        items = [i for s in brief.sections for i in s.items if i.checkable and i.url]
+        copies = []
+        for block_id, (state, markdown) in blocks.items():
+            for item in items:
+                if f"]({item.url})" in markdown:
+                    copies.append((item.key, Link(0, "craft", block_id, state, container=ref)))
+                    break
+        return copies
