@@ -44,8 +44,14 @@ def _expand(value: str) -> str:
     return expanded
 
 
-def load_config(path: str | Path) -> Config:
+def load_config(path: str | Path, servers: list[str] | None = None) -> Config:
+    """Read the config. With `servers`, only those servers are loaded, so only their
+    secrets need to be set (logging in to one server must not need another's link)."""
     raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    all_servers = raw.get("servers", {})
+    for name in servers or []:
+        if name not in all_servers:
+            raise ValueError(f"没有 [servers.{name}]")
     brief = raw.get("brief", {})
     return Config(
         timezone=ZoneInfo(raw.get("timezone", "America/Vancouver")),
@@ -56,7 +62,8 @@ def load_config(path: str | Path) -> Config:
                 auth=s.get("auth", "none"),
                 **({"redirect_uri": s["redirect_uri"]} if "redirect_uri" in s else {}),
             )
-            for name, s in raw.get("servers", {}).items()
+            for name, s in all_servers.items()
+            if servers is None or name in servers
         },
         brief_title=brief.get("title", "每日简报"),
         destination=brief.get("destination", {"type": "craft"}),

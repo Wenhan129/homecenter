@@ -23,7 +23,7 @@
 
 | 部分 | 状态 |
 |---|---|
-| 分发、心跳、账 | 完成；75 个测试通过（用假 app）；心跳对着真实 OmniFocus 和 Craft 双向跑通过 |
+| 分发、心跳、账 | 完成；77 个测试通过（用假 app）；心跳对着真实 OmniFocus 和 Craft 双向跑通过 |
 | Craft 适配器 | 完成；心跳对着真实 Craft 页面双向跑通过 |
 | 每日简报 | 完成；对着真实 Craft 发布过；任务块会登记进账 |
 | OmniFocus 适配器 | 完成；2026-12-27 登录成功，读、建、双向勾选、重复任务都对着真实数据验证过 |
@@ -38,7 +38,7 @@
 
 ```bash
 uv sync
-uv run pytest                       # 应该是 75 passed
+uv run pytest                       # 应该是 77 passed
 cp config.example.toml config.toml  # 按需修改
 export CRAFT_MCP_URL=...            # 向用户要，不要写进文件
 export ANTHROPIC_API_KEY=...        # 仅当 config.toml 里 [llm] enabled = true
@@ -54,7 +54,7 @@ uv run homecenter sync
 ### 1. OmniFocus 登录与真实数据验证（2026-12-27 已完成）
 
 - 连接器跑在 Cypress（`ssh wenhan@Cypress`）上，systemd 服务 `omnifocus-mcp-http.service`，环境变量在 `~/.config/omnifocus-mcp/http.env` 和 `sync.env`。`OMNIFOCUS_HTTP_ALLOWED_REDIRECTS` 已含两个地址。
-- 本机 `config.toml` 的 `redirect_uri` 是 `https://omnifocus.luckycoffee.cc/homecenter/callback`；令牌在 `data/tokens/omnifocus.json`。用户的 `CRAFT_MCP_URL` 在 `~/.config/homecenter/env`（600），由 `~/.zshenv` 加载。`login` 也要求它已设置（读配置时展开所有服务器地址）。
+- 本机 `config.toml` 的 `redirect_uri` 是 `https://omnifocus.luckycoffee.cc/homecenter/callback`；令牌在 `data/tokens/omnifocus.json`。用户的 `CRAFT_MCP_URL` 在 `~/.config/homecenter/env`（600），由 `~/.zshenv` 加载。`login` 只读要登录的那个服务器的配置，不需要它。
 - 本机 uv 的全局设置指向公司内网镜像，不在内网时 `uv sync` 会失败：用 `UV_DEFAULT_INDEX=https://pypi.org/simple uv sync`，之后 `uv run --no-sync ...`。
 - 写入验证用 `data/config.test.toml`（不进仓库）：简报只收 OmniFocus 项目 `homecenter-test` 的任务，发到 Craft 文档「homecenter 临时测试（可删）」。测试任务都是虚构的（测试C–F）。
 - 验证结果：`brief --dry-run` 逐行核对没有漏读读错；`add` 建任务并取到 id；OmniFocus 勾 → Craft 跟着勾；Craft 勾 → OmniFocus 完成；重复任务见下。
