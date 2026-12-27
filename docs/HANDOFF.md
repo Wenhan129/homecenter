@@ -120,7 +120,6 @@ docs/diagrams/        架构图；改 build.py 后运行 python build.py && node
 - Craft 的测试文档里有几页测试用的简报和一页「同步实验」，留着。
 - OmniFocus 服务器上有一个名为 `probe` 的未登录客户端注册，是探查时留下的，无害，用户已知道。另有两个名为 `homecenter` 的注册，本机令牌用的是 2026-12-27 那个。
 - OmniFocus 项目 `homecenter-test` 和里面的虚构任务（含每日重复的测试E、测试F）是验证用的，留着。
-- Craft「homecenter 架构与配置」还没写进「被拒就撤回」这一步。
 
 ## 做 Craft 相关改动时省时间的事实
 
