@@ -23,7 +23,7 @@
 
 | 部分 | 状态 |
 |---|---|
-| 分发、心跳、账 | 完成；61 个测试通过（用假 app）；心跳对着真实 OmniFocus 和 Craft 双向跑通过 |
+| 分发、心跳、账 | 完成；70 个测试通过（用假 app）；心跳对着真实 OmniFocus 和 Craft 双向跑通过 |
 | Craft 适配器 | 完成；心跳对着真实 Craft 页面双向跑通过 |
 | 每日简报 | 完成；对着真实 Craft 发布过；任务块会登记进账 |
 | OmniFocus 适配器 | 完成；2026-12-27 登录成功，读、建、双向勾选、重复任务都对着真实数据验证过 |
@@ -38,7 +38,7 @@
 
 ```bash
 uv sync
-uv run pytest                       # 应该是 61 passed
+uv run pytest                       # 应该是 70 passed
 cp config.example.toml config.toml  # 按需修改
 export CRAFT_MCP_URL=...            # 向用户要，不要写进文件
 export ANTHROPIC_API_KEY=...        # 仅当 config.toml 里 [llm] enabled = true
@@ -64,7 +64,11 @@ uv run homecenter sync
 - 某 id 有今天完成的 `<id>.N` → 今天这一次算完成，传给 Craft。只看今天，所以明天简报里的下一次不会被误勾。
 - 在 Craft 勾了没完成的重复任务，或取消勾选今天已完成的重复任务 → OmniFocus 不接受，心跳把 Craft 的改动撤回并提示一次（用户选的「撤回」）。适配器用 `refused` 告诉心跳「永远写不进」，心跳不再无限重试。
 
-**还没验证**：刷新令牌在无人值守下能续上（访问令牌 1 小时，刷新令牌 60 天）。
+**刷新令牌续期（2026-12-27 修好并实测）**：原来每次运行都是新进程，令牌文件只写「有效 3600 秒」不写何时拿到，SDK 当它没过期，带旧令牌请求，收到 401 后直接要浏览器登录，刷新令牌根本没用上。现在：
+- 令牌文件多存 `obtained_at`；启动时据此告诉 SDK 到期时间，过期就先用刷新令牌换（没有 `obtained_at` 的旧文件当作已过期）。
+- 令牌看着没过期却被拒（时钟不准、被提前作废）：标记过期，再试一次；还不行才报「需要先登录」。无人值守时这个提示现在能正确出现（原来是 SDK 的「No callback handler」）。
+- 写令牌文件先写临时文件再替换，心跳和简报同时换令牌也不会写坏；连接器对刚换掉的刷新令牌有 60 秒宽限，两个同时换都能成功。
+- 实测：旧文件 → 自动换新并存下；马上再跑不重复换；把 `obtained_at` 往前改 2 小时 → 用存下的新刷新令牌再换成功；放一个假的访问令牌 → 401 后重试换新成功。
 
 **OmniFocus 的延迟**：连接器从 Omni Sync Server 读，缓存最多 30 秒。慢在 app：改动要等 app 上传；连接器写入不会触发 Omni 的推送，app 要等自己定时同步才拉到。Mac 上可以用 AppleScript `tell application "OmniFocus" to tell default document to synchronize` 立刻同步（用户还没决定要不要装定时任务）。
 
@@ -104,7 +108,7 @@ src/homecenter/
   llm.py              只有这里调用模型
   brief/              简报：来源、步骤、目的地三种积木，LangGraph 串起来
   cli.py              add、sync、brief、login、blocks
-tests/                test_core.py（分发、同步、适配器），test_brief.py
+tests/                test_core.py（分发、同步、适配器），test_brief.py，test_auth.py（令牌续期）
 docs/diagrams/        架构图；改 build.py 后运行 python build.py && node render.cjs
 ```
 

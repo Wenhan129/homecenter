@@ -7,7 +7,10 @@ that the stored refresh token keeps unattended runs working.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import tempfile
+import time
 from contextlib import AsyncExitStack
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -33,8 +36,29 @@ class LoginRequired(McpError):
     pass
 
 
+_EXPIRED = 1.0  # a moment in 1970
+
+
+class _HideLoginRequired(logging.Filter):
+    """The SDK logs every failed OAuth flow with a traceback before raising it. A login
+    demand is ours to handle (retry with the refresh token, or say so plainly), so keep
+    it out of the logs; every other OAuth error is still logged."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (record.exc_info and isinstance(record.exc_info[1], LoginRequired))
+
+
+logging.getLogger("mcp.client.auth.oauth2").addFilter(_HideLoginRequired())
+
+
 class FileTokenStorage:
-    """OAuth tokens and client registration for one server, in one private JSON file."""
+    """OAuth tokens and client registration for one server, in one private JSON file.
+
+    Next to the tokens it keeps `obtained_at`, when they were issued. The token
+    itself only says "valid for 3600 seconds", so without it a new process cannot
+    tell the access token has expired, sends it anyway, and the SDK answers the
+    server's 401 with a browser login instead of using the refresh token.
+    """
 
     def __init__(self, path: Path):
         self._path = path
@@ -46,17 +70,43 @@ class FileTokenStorage:
             return {}
 
     def _write(self, data: dict) -> None:
+        """Replace the file in one step: a heartbeat and a brief may refresh at the same
+        moment, and a reader must never see half a file (it would lose the login)."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f)
+        fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=f".{self._path.name}.")  # mode 0600
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(data, f)
+            os.replace(tmp, self._path)
+        except BaseException:
+            os.unlink(tmp)
+            raise
 
     async def get_tokens(self) -> OAuthToken | None:
         raw = self._read().get("tokens")
         return OAuthToken.model_validate(raw) if raw else None
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
-        self._write({**self._read(), "tokens": tokens.model_dump(mode="json")})
+        self._write({**self._read(), "tokens": tokens.model_dump(mode="json"), "obtained_at": time.time()})
+
+    def expires_at(self) -> float | None:
+        """When the stored access token stops working. Unknown counts as long expired: 1.0,
+        not 0, because the SDK reads a falsy expiry as "never expires"."""
+        data = self._read()
+        tokens = data.get("tokens")
+        if not tokens:
+            return None
+        if "obtained_at" not in data or not tokens.get("expires_in"):
+            return _EXPIRED
+        return data["obtained_at"] + tokens["expires_in"]
+
+    def has_refresh_token(self) -> bool:
+        return bool((self._read().get("tokens") or {}).get("refresh_token"))
+
+    def mark_expired(self) -> None:
+        data = self._read()
+        if data.get("tokens"):
+            self._write({**data, "obtained_at": _EXPIRED - data["tokens"].get("expires_in", 0)})
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
         raw = self._read().get("client")
@@ -90,8 +140,25 @@ async def _refuse_interactive_login(_url: str) -> None:
     raise LoginRequired("需要先登录：运行 `homecenter login <server>`")
 
 
+async def _refuse_interactive_callback() -> AuthorizationCodeResult:
+    # The SDK checks for a callback before it calls the redirect handler, so without
+    # this an unattended run fails with "No callback handler" instead of LoginRequired.
+    raise LoginRequired("需要先登录：运行 `homecenter login <server>`")
+
+
+class _StoredExpiryProvider(OAuthClientProvider):
+    """The SDK's provider, told when the stored access token expires, so that a new
+    process refreshes it first instead of sending a stale one."""
+
+    async def _initialize(self) -> None:
+        await super()._initialize()
+        storage = self.context.storage
+        if self.context.current_tokens and isinstance(storage, FileTokenStorage):
+            self.context.token_expiry_time = storage.expires_at()
+
+
 def _oauth(name: str, server: ServerConfig, data_dir: Path, interactive: bool) -> OAuthClientProvider:
-    return OAuthClientProvider(
+    return _StoredExpiryProvider(
         server_url=server.url,
         client_metadata=OAuthClientMetadata(
             client_name="homecenter",
@@ -102,7 +169,7 @@ def _oauth(name: str, server: ServerConfig, data_dir: Path, interactive: bool) -
         ),
         storage=FileTokenStorage(data_dir / "tokens" / f"{name}.json"),
         redirect_handler=_print_authorize_url if interactive else _refuse_interactive_login,
-        callback_handler=_read_redirected_url if interactive else None,
+        callback_handler=_read_redirected_url if interactive else _refuse_interactive_callback,
     )
 
 
@@ -128,17 +195,37 @@ class McpServer:
         if self._client is not None:
             return
         try:
-            auth = None
-            if self._server.auth == "oauth":
-                auth = _oauth(self.name, self._server, self._data_dir, self._interactive)
-            http = await self._stack.enter_async_context(create_mcp_http_client(auth=auth))
-            transport = streamable_http_client(self._server.url, http_client=http)
-            self._client = await self._stack.enter_async_context(Client(transport))
+            try:
+                await self._open()
+            except BaseException as exc:
+                # The token looked fresh but the server refused it (a clock out of step, or a
+                # token revoked early): the SDK then wants a browser login. A refresh token may
+                # still work, so mark the access token expired and try once more.
+                storage = self._token_storage()
+                if self._interactive or not _is_login_required(exc) or not storage or not storage.has_refresh_token():
+                    raise
+                await self._stack.aclose()
+                self._stack = AsyncExitStack()
+                storage.mark_expired()
+                await self._open()
         except BaseException as exc:
             if required or isinstance(exc, (KeyboardInterrupt, SystemExit)):
                 raise
             reason = _root_cause(exc)
             self._unavailable = f"连不上 {self.name}：{reason}"
+
+    async def _open(self) -> None:
+        auth = None
+        if self._server.auth == "oauth":
+            auth = _oauth(self.name, self._server, self._data_dir, self._interactive)
+        http = await self._stack.enter_async_context(create_mcp_http_client(auth=auth))
+        transport = streamable_http_client(self._server.url, http_client=http)
+        self._client = await self._stack.enter_async_context(Client(transport))
+
+    def _token_storage(self) -> FileTokenStorage | None:
+        if self._server.auth != "oauth":
+            return None
+        return FileTokenStorage(self._data_dir / "tokens" / f"{self.name}.json")
 
     async def call(self, tool: str, arguments: dict) -> str:
         """Call a tool and return its text output. Raises McpError on a tool error."""
@@ -153,6 +240,12 @@ class McpServer:
     async def aclose(self) -> None:
         await self._stack.aclose()
         self._client = None
+
+
+def _is_login_required(exc: BaseException) -> bool:
+    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
+        exc = exc.exceptions[0]
+    return isinstance(exc, LoginRequired)
 
 
 def _root_cause(exc: BaseException) -> str:
