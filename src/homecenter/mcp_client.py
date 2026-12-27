@@ -38,6 +38,7 @@ class LoginRequired(McpError):
 
 
 _EXPIRED = 1.0  # a moment in 1970
+_replace = os.replace  # a seam for tests: patching os.replace itself would affect the whole process
 
 
 class _HideLoginRequired(logging.Filter):
@@ -74,11 +75,12 @@ class FileTokenStorage:
         """Replace the file in one step: a heartbeat and a brief may refresh at the same
         moment, and a reader must never see half a file (it would lose the login)."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._remove_leftovers()
         fd, tmp = tempfile.mkstemp(dir=self._path.parent, prefix=f".{self._path.name}.")  # mode 0600
         try:
             with os.fdopen(fd, "w") as f:
                 json.dump(data, f)
-            os.replace(tmp, self._path)
+            _replace(tmp, self._path)
         except BaseException:
             os.unlink(tmp)
             raise
@@ -93,6 +95,16 @@ class FileTokenStorage:
             if data is not None:
                 self._write(data)
 
+    def _remove_leftovers(self) -> None:
+        """Temp copies left by a process killed mid-save (SIGKILL skips the cleanup above)."""
+        lock = f".{self._path.name}.lock"
+        for p in self._path.parent.glob(f".{self._path.name}.*"):
+            try:
+                if p.name != lock and time.time() - p.stat().st_mtime > 60:
+                    p.unlink()
+            except FileNotFoundError:
+                pass
+
     async def get_tokens(self) -> OAuthToken | None:
         raw = self._read().get("tokens")
         return OAuthToken.model_validate(raw) if raw else None
@@ -101,13 +113,14 @@ class FileTokenStorage:
         self._update(lambda d: {**d, "tokens": tokens.model_dump(mode="json"), "obtained_at": time.time()})
 
     def expires_at(self) -> float | None:
-        """When the stored access token stops working. Unknown counts as long expired: 1.0,
-        not 0, because the SDK reads a falsy expiry as "never expires"."""
+        """When the stored access token stops working; None if it has no lifetime (trust it,
+        a 401 still leads to a refresh). A file from before `obtained_at` was kept counts
+        as long expired: 1.0, not 0, because the SDK reads a falsy expiry as "never"."""
         data = self._read()
         tokens = data.get("tokens")
-        if not tokens:
+        if not tokens or not tokens.get("expires_in"):
             return None
-        if "obtained_at" not in data or not tokens.get("expires_in"):
+        if "obtained_at" not in data:
             return _EXPIRED
         return data["obtained_at"] + tokens["expires_in"]
 
@@ -167,7 +180,11 @@ class _StoredExpiryProvider(OAuthClientProvider):
             self.context.token_expiry_time = storage.expires_at()
 
 
-def _oauth(name: str, server: ServerConfig, data_dir: Path, interactive: bool) -> OAuthClientProvider:
+def token_storage(name: str, data_dir: Path) -> FileTokenStorage:
+    return FileTokenStorage(data_dir / "tokens" / f"{name}.json")
+
+
+def _oauth(server: ServerConfig, storage: FileTokenStorage, interactive: bool) -> OAuthClientProvider:
     return _StoredExpiryProvider(
         server_url=server.url,
         client_metadata=OAuthClientMetadata(
@@ -177,7 +194,7 @@ def _oauth(name: str, server: ServerConfig, data_dir: Path, interactive: bool) -
             response_types=["code"],
             token_endpoint_auth_method="none",
         ),
-        storage=FileTokenStorage(data_dir / "tokens" / f"{name}.json"),
+        storage=storage,
         redirect_handler=_print_authorize_url if interactive else _refuse_interactive_login,
         callback_handler=_read_redirected_url if interactive else _refuse_interactive_callback,
     )
@@ -197,6 +214,7 @@ class McpServer:
         self._server = server
         self._data_dir = data_dir
         self._interactive = interactive
+        self._storage = token_storage(name, data_dir) if server.auth == "oauth" else None
         self._stack = AsyncExitStack()
         self._client: Client | None = None
         self._unavailable: str | None = None
@@ -204,15 +222,19 @@ class McpServer:
     async def connect(self, *, required: bool = False) -> None:
         if self._client is not None:
             return
+        storage = self._storage
+        expires = storage.expires_at() if storage else None
+        looked_fresh = expires is None or expires > time.time()  # so the SDK did not refresh
         try:
             try:
                 await self._open()
             except BaseException as exc:
                 # The token looked fresh but the server refused it (a clock out of step, or a
                 # token revoked early): the SDK then wants a browser login. A refresh token may
-                # still work, so mark the access token expired and try once more.
-                storage = self._token_storage()
-                if self._interactive or not _is_login_required(exc) or not storage or not storage.has_refresh_token():
+                # still work, so mark the access token expired and try once more. If the SDK
+                # already refreshed and that was refused, another try would only repeat it.
+                if (self._interactive or not looked_fresh or not _is_login_required(exc)
+                        or not storage or not storage.has_refresh_token()):
                     raise
                 await self._stack.aclose()
                 self._stack = AsyncExitStack()
@@ -227,15 +249,10 @@ class McpServer:
     async def _open(self) -> None:
         auth = None
         if self._server.auth == "oauth":
-            auth = _oauth(self.name, self._server, self._data_dir, self._interactive)
+            auth = _oauth(self._server, self._storage, self._interactive)
         http = await self._stack.enter_async_context(create_mcp_http_client(auth=auth))
         transport = streamable_http_client(self._server.url, http_client=http)
         self._client = await self._stack.enter_async_context(Client(transport))
-
-    def _token_storage(self) -> FileTokenStorage | None:
-        if self._server.auth != "oauth":
-            return None
-        return FileTokenStorage(self._data_dir / "tokens" / f"{self.name}.json")
 
     async def call(self, tool: str, arguments: dict) -> str:
         """Call a tool and return its text output. Raises McpError on a tool error."""
@@ -253,8 +270,8 @@ class McpServer:
 
 
 def _is_login_required(exc: BaseException) -> bool:
-    while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
-        exc = exc.exceptions[0]
+    if isinstance(exc, BaseExceptionGroup):
+        return exc.subgroup(lambda e: isinstance(e, LoginRequired)) is not None
     return isinstance(exc, LoginRequired)
 
 

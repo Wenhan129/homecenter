@@ -19,7 +19,7 @@ import pytest
 
 from homecenter import mcp_client
 from homecenter.config import ServerConfig
-from homecenter.mcp_client import FileTokenStorage, LoginRequired, McpServer, _oauth
+from homecenter.mcp_client import FileTokenStorage, LoginRequired, McpServer, _is_login_required, _oauth, token_storage
 
 URL = "https://tasks.test/mcp"
 SERVER = ServerConfig(url=URL, auth="oauth", redirect_uri="https://tasks.test/callback")
@@ -63,7 +63,7 @@ class FakeAuthServer:
 
 
 async def _get(data_dir: Path, server: FakeAuthServer) -> int:
-    auth = _oauth("tasks", SERVER, data_dir, interactive=False)
+    auth = _oauth(SERVER, token_storage("tasks", data_dir), interactive=False)
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(server), auth=auth) as client:
         return (await client.get(URL)).status_code
 
@@ -97,11 +97,10 @@ def test_a_write_that_fails_halfway_leaves_the_old_tokens_intact(tmp_path, monke
     before = path.read_text()
     storage = FileTokenStorage(path)
 
-    def broken_dump(data, f, **kw):
-        f.write('{"tokens": {"access_')  # half a file, then the process dies
-        raise OSError("disk full")
+    def broken_replace(src, dst):
+        raise OSError("disk full")  # the new file was written but never put in place
 
-    monkeypatch.setattr(mcp_client.json, "dump", broken_dump)
+    monkeypatch.setattr(mcp_client, "_replace", broken_replace)
     with pytest.raises(OSError):
         storage._write({"tokens": {}})
     assert path.read_text() == before
@@ -222,3 +221,53 @@ def test_marking_expired_waits_for_a_concurrent_save_and_keeps_its_tokens(tmp_pa
     saved = json.loads(path.read_text())
     assert saved["tokens"]["refresh_token"] == "r2"
     assert saved["obtained_at"] + 3600 <= 1.0
+
+
+async def test_a_refresh_already_refused_is_not_tried_a_second_time(tmp_path, monkeypatch):
+    _token_file(tmp_path, obtained_at=time.time() - 2 * 3600)  # expired: the SDK refreshes first
+    attempts = []
+
+    @asynccontextmanager
+    async def fake_http(auth=None):
+        yield auth
+
+    class FakeClient:
+        def __init__(self, transport):
+            pass
+
+        async def __aenter__(self):
+            attempts.append(1)
+            raise BaseExceptionGroup("connect", [LoginRequired("需要先登录")])  # that refresh was refused
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(mcp_client, "create_mcp_http_client", fake_http)
+    monkeypatch.setattr(mcp_client, "streamable_http_client", lambda url, http_client: None)
+    monkeypatch.setattr(mcp_client, "Client", FakeClient)
+    await McpServer("tasks", SERVER, tmp_path).connect()
+    assert attempts == [1]
+
+
+def test_a_login_demand_anywhere_in_an_exception_group_is_recognised():
+    nested = BaseExceptionGroup("tg", [RuntimeError("closed"), BaseExceptionGroup("auth", [LoginRequired("x")])])
+    assert _is_login_required(nested)
+    assert not _is_login_required(BaseExceptionGroup("tg", [RuntimeError("closed")]))
+
+
+def test_a_token_without_a_lifetime_is_trusted_not_refreshed_every_run(tmp_path):
+    path = _token_file(tmp_path, obtained_at=time.time())
+    data = json.loads(path.read_text())
+    del data["tokens"]["expires_in"]
+    path.write_text(json.dumps(data))
+    assert FileTokenStorage(path).expires_at() is None
+
+
+def test_temp_copies_left_by_a_killed_save_are_removed_on_the_next_save(tmp_path):
+    path = _token_file(tmp_path, obtained_at=1.0)
+    stale, fresh = path.parent / ".tasks.json.dead1", path.parent / ".tasks.json.busy2"
+    for p in (stale, fresh):
+        p.write_text("{}")
+    os.utime(stale, (time.time() - 120, time.time() - 120))
+    FileTokenStorage(path)._write({"tokens": {}})
+    assert not stale.exists() and fresh.exists()  # a save in progress elsewhere is left alone
