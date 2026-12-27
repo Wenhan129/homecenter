@@ -397,3 +397,117 @@ async def test_a_task_ticked_on_the_brief_page_is_completed_in_omnifocus_and_bac
     new_page = await publish()
     assert new_page != page and page not in craft.pages
     assert {l.container for links in ledger.links_to_sync(DAY).values() for l in links if l.app == "craft"} == {new_page}
+
+
+# ---------------------------------------------------------------- runtime
+
+
+async def test_servers_are_closed_in_reverse_order_of_opening(monkeypatch, tmp_path):
+    # Each server's transport holds an anyio cancel scope; they nest, so closing
+    # the first-opened one while a later one is still open raises at exit.
+    from homecenter import cli
+    from homecenter.config import Config, ServerConfig
+
+    events = []
+
+    class FakeServer:
+        def __init__(self, name, *_args, **_kw):
+            self.name = name
+
+        async def connect(self, **_kw):
+            events.append(("open", self.name))
+
+        async def aclose(self):
+            events.append(("close", self.name))
+
+    monkeypatch.setattr(cli, "McpServer", FakeServer)
+    monkeypatch.setattr(cli, "ADAPTERS", {})
+    from zoneinfo import ZoneInfo
+
+    cfg = Config(ZoneInfo("UTC"), tmp_path, {"a": ServerConfig(url="x"), "b": ServerConfig(url="y")}, "t", {}, [])
+    async with cli.runtime(cfg, in_memory=True):
+        pass
+    assert events == [("open", "a"), ("open", "b"), ("close", "b"), ("close", "a")]
+
+
+# ------------------------------------------------------- repeating tasks
+
+
+def test_attributes_after_the_status_still_parse_and_mark_repeating_tasks():
+    # Asking for repetitionRule makes the server append it after the status.
+    task = parse_tasks("• 测试：虚构的仙人掌 [aaaaaaaaaa5] [due: 2026-12-27] #overdue [rule: FREQ=DAILY]")[0]
+    assert (task.id, task.status, task.due, task.repeats) == ("aaaaaaaaaa5", "overdue", date(2026, 12, 27), True)
+    assert parse_tasks("• 写周报 [aaaaaaaaaa1] (工作) #available")[0].repeats is False
+
+
+async def test_completing_a_repeating_task_is_refused_without_asking_the_server():
+    server = FakeServer()
+    server.open = "• 测试：虚构的仙人掌 [aaaaaaaaaa5] [due: 2026-12-27] #overdue [rule: FREQ=DAILY]\n"
+    of = OmniFocus(server)
+    link = Link(1, "omnifocus", "aaaaaaaaaa5")
+    await of.states([link])
+    assert await of.set_state([(link, DONE)]) == {"aaaaaaaaaa5"}
+    assert "aaaaaaaaaa5" in of.refused
+    assert not [c for c in server.calls if c[0] == "edit_item"]
+
+
+class RefusingApp(FakeApp):
+    """Like OmniFocus with a repeating task: never accepts DONE for these refs."""
+
+    def __init__(self, name, refuse):
+        super().__init__(name)
+        self.refuse = set(refuse)
+        self.refused: dict[str, str] = {}
+
+    async def set_state(self, changes):
+        self.refused = {l.ref: "重复任务要在 OmniFocus 里完成" for l, s in changes if l.ref in self.refuse and s == DONE}
+        rest = [(l, s) for l, s in changes if l.ref not in self.refused]
+        return set(self.refused) | await super().set_state(rest)
+
+
+async def test_a_change_the_trusted_app_refuses_is_undone_where_it_was_made():
+    ledger = Ledger(":memory:")
+    tasks, page = RefusingApp("tasks", {"t1"}), FakeApp("page")
+    tasks.state["t1"], page.state["p1"] = OPEN, OPEN
+    thing = ledger.new_thing("todo", "测试：虚构的仙人掌")
+    ledger.link(Link(thing, "tasks", "t1", OPEN))
+    ledger.link(Link(thing, "page", "p1", OPEN))
+    apps = {"tasks": tasks, "page": page}
+
+    page.state["p1"] = DONE  # ticked on the brief page
+    beat = await heartbeat(ledger, apps, DAY, ["tasks"])
+    assert page.state["p1"] == OPEN and tasks.state["t1"] == OPEN
+    assert beat.refused == [("测试：虚构的仙人掌", "tasks", "重复任务要在 OmniFocus 里完成")]
+    assert not beat.failed
+    assert "重复任务要在 OmniFocus 里完成" in beat.summary()
+
+    page.calls.clear()
+    quiet = await heartbeat(ledger, apps, DAY, ["tasks"])
+    assert quiet.summary() == "没有变化。" and "set_state" not in page.calls
+
+
+class RepeatingServer(FakeServer):
+    """A daily task whose occurrence for DAY was finished in the app: the finished
+    occurrence is listed as `<id>.0`, and the series id moved on to tomorrow."""
+
+    def __init__(self, completed_on):
+        super().__init__()
+        self.open = "• 测试：虚构的仙人掌 [aaaaaaaaaa5] [due: 2026-12-18] #duesoon [rule: FREQ=DAILY]\n"
+        self.closed = (f"• 测试：虚构的仙人掌 [aaaaaaaaaa5.0] [due: 2026-12-17] #completed [rule: FREQ=DAILY] "
+                       f"[modified: {completed_on}] [completed: {completed_on}]\n")
+
+
+async def test_a_repeating_task_finished_today_counts_as_done_for_today_only():
+    link = Link(1, "omnifocus", "aaaaaaaaaa5")
+    assert await OmniFocus(RepeatingServer("2026-12-17"), today=lambda: DAY).states([link]) == {link.ref: DONE}
+    assert await OmniFocus(RepeatingServer("2026-12-16"), today=lambda: DAY).states([link]) == {link.ref: OPEN}
+
+
+async def test_a_repeating_task_finished_today_cannot_be_reopened_from_elsewhere():
+    server = RepeatingServer("2026-12-17")
+    of = OmniFocus(server, today=lambda: DAY)
+    link = Link(1, "omnifocus", "aaaaaaaaaa5", DONE)
+    await of.states([link])
+    assert await of.set_state([(link, OPEN)]) == {link.ref}
+    assert link.ref in of.refused
+    assert not [c for c in server.calls if c[0] == "edit_item"]

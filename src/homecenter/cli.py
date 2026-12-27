@@ -55,11 +55,14 @@ async def runtime(cfg: Config, *, in_memory: bool = False):
     try:
         for server in servers.values():
             await server.connect()
-        apps = {n: ADAPTERS[n](s) for n, s in servers.items() if n in ADAPTERS}
+        apps: dict[str, App] = {n: ADAPTERS[n](s) for n, s in servers.items() if n in ADAPTERS and n != "omnifocus"}
+        if "omnifocus" in servers:
+            apps["omnifocus"] = OmniFocus(servers["omnifocus"], today=lambda: datetime.now(cfg.timezone).date())
         yield Runtime(cfg, apps, ledger, llm)
     finally:
         ledger.close()
-        for server in servers.values():
+        # Last opened, first closed: each transport's cancel scope nests inside the previous one.
+        for server in reversed(list(servers.values())):
             await server.aclose()
 
 

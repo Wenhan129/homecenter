@@ -39,5 +39,10 @@ class App(Protocol):
         ...
 
     async def set_state(self, changes: list[tuple[Link, str]]) -> set[str]:
-        """Write new states. Returns the refs that could NOT be written."""
+        """Write new states. Returns the refs that could NOT be written.
+
+        A ref that will never take that state (OmniFocus will not let the server
+        complete a repeating task) is also put in `self.refused` with the reason,
+        so sync undoes the change instead of retrying it forever. `refused` is
+        optional and describes the last call only."""
         ...

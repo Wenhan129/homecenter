@@ -1,6 +1,6 @@
 # 交接：给下一个本地 session
 
-写于 2026-12-17。之前的工作都在云端 session 里做，有些事只能在本地或服务器上做，留到了现在。读完这一页就可以开工；细节查 [PRD](PRD.md) 和 [架构](ARCHITECTURE.md)。
+写于 2026-12-17，2026-12-27 更新（OmniFocus 登录打通，对着真实数据验证过）。读完这一页就可以开工；细节查 [PRD](PRD.md) 和 [架构](ARCHITECTURE.md)。
 
 ## 和用户协作的约定
 
@@ -23,10 +23,10 @@
 
 | 部分 | 状态 |
 |---|---|
-| 分发、心跳、账 | 完成；55 个测试通过（用假 app） |
+| 分发、心跳、账 | 完成；61 个测试通过（用假 app）；心跳对着真实 OmniFocus 和 Craft 双向跑通过 |
 | Craft 适配器 | 完成；心跳对着真实 Craft 页面双向跑通过 |
 | 每日简报 | 完成；对着真实 Craft 发布过；任务块会登记进账 |
-| OmniFocus 适配器 | 代码完成；**没登录成功过，没对着真实数据跑过** |
+| OmniFocus 适配器 | 完成；2026-12-27 登录成功，读、建、双向勾选、重复任务都对着真实数据验证过 |
 | 模型调用（识别、挑前三件） | 代码完成；**没有 API key，一次都没真调过** |
 | RSS 来源 | 代码完成；没抓过真实的源 |
 | 入口 | 只有命令行 |
@@ -38,7 +38,7 @@
 
 ```bash
 uv sync
-uv run pytest                       # 应该是 55 passed
+uv run pytest                       # 应该是 61 passed
 cp config.example.toml config.toml  # 按需修改
 export CRAFT_MCP_URL=...            # 向用户要，不要写进文件
 export ANTHROPIC_API_KEY=...        # 仅当 config.toml 里 [llm] enabled = true
@@ -51,25 +51,24 @@ uv run homecenter sync
 
 ## 建议的顺序
 
-### 1. 打通 OmniFocus 登录（本地才做得了，最先做）
+### 1. OmniFocus 登录与真实数据验证（2026-12-27 已完成）
 
-OmniFocus 的 MCP 服务器是用户自己的，源码在私有仓库 `Wenhan129/omnifocus-mcp-sync`。它只接受已批准的回调地址，而且必须是 https，所以 `http://localhost` 不行。步骤（详见 PRD 第 7 节）：
+- 连接器跑在 Cypress（`ssh wenhan@Cypress`）上，systemd 服务 `omnifocus-mcp-http.service`，环境变量在 `~/.config/omnifocus-mcp/http.env` 和 `sync.env`。`OMNIFOCUS_HTTP_ALLOWED_REDIRECTS` 已含两个地址。
+- 本机 `config.toml` 的 `redirect_uri` 是 `https://omnifocus.luckycoffee.cc/homecenter/callback`；令牌在 `data/tokens/omnifocus.json`。用户的 `CRAFT_MCP_URL` 在 `~/.config/homecenter/env`（600），由 `~/.zshenv` 加载。`login` 也要求它已设置（读配置时展开所有服务器地址）。
+- 本机 uv 的全局设置指向公司内网镜像，不在内网时 `uv sync` 会失败：用 `UV_DEFAULT_INDEX=https://pypi.org/simple uv sync`，之后 `uv run --no-sync ...`。
+- 写入验证用 `data/config.test.toml`（不进仓库）：简报只收 OmniFocus 项目 `homecenter-test` 的任务，发到 Craft 文档「homecenter 临时测试（可删）」。测试任务都是虚构的（测试C–F）。
+- 验证结果：`brief --dry-run` 逐行核对没有漏读读错；`add` 建任务并取到 id；OmniFocus 勾 → Craft 跟着勾；Craft 勾 → OmniFocus 完成；重复任务见下。
+- 修掉的 bug：同时连两个服务器时退出崩溃（关闭顺序要和打开相反）；重复任务（见下）。
 
-1. 用户在运行那个服务器的地方设环境变量并重启：
-   `OMNIFOCUS_HTTP_ALLOWED_REDIRECTS=https://claude.ai/api/mcp/auth_callback,<第二个 https 地址>`
-   设了会覆盖默认值，所以 claude.ai 的地址要一起写上。第二个地址用 PRD 里写的那个。
-2. 在 `config.toml` 的 `[servers.omnifocus]` 里把 `redirect_uri` 设成第二个地址。
-3. `uv run homecenter login omnifocus`，在浏览器里登录，把跳转后地址栏里的完整网址粘贴回终端（页面显示找不到是正常的）。
+**重复任务（已定，已实现）**：完成一次后，连接器把完成的那一次列成 `<id>.0`（带完成日期），原 id 留给下一次（日期后移）。连接器拒绝替人完成重复任务。规则：
+- 某 id 有今天完成的 `<id>.N` → 今天这一次算完成，传给 Craft。只看今天，所以明天简报里的下一次不会被误勾。
+- 在 Craft 勾了没完成的重复任务，或取消勾选今天已完成的重复任务 → OmniFocus 不接受，心跳把 Craft 的改动撤回并提示一次（用户选的「撤回」）。适配器用 `refused` 告诉心跳「永远写不进」，心跳不再无限重试。
 
-登录后逐项验证，这些都还没验证过：
+**还没验证**：刷新令牌在无人值守下能续上（访问令牌 1 小时，刷新令牌 60 天）。
 
-- `brief --dry-run` 能读到真实任务；按行解析（`apps/omnifocus.py` 的 `parse_tasks`）对真实输出没有漏行。
-- `add` 能建任务，并从回复里取到 id。
-- 心跳：在 OmniFocus 勾掉 → Craft 简报里跟着打勾；反过来也行。
-- **重复任务**勾掉后会怎样（可能生成新的一条，id 变化），没有处理过，要看实际行为再决定。
-- 刷新令牌在无人值守下能续上（访问令牌 1 小时，刷新令牌 60 天，每次刷新换新）。
+**OmniFocus 的延迟**：连接器从 Omni Sync Server 读，缓存最多 30 秒。慢在 app：改动要等 app 上传；连接器写入不会触发 Omni 的推送，app 要等自己定时同步才拉到。Mac 上可以用 AppleScript `tell application "OmniFocus" to tell default document to synchronize` 立刻同步（用户还没决定要不要装定时任务）。
 
-写真实 OmniFocus 之前先和用户确认用哪个测试任务或项目，不要动现有任务。
+**连接器的完成写法**：连接器原来完成任务时只整条重写任务、不更新上级项目，app 里会显示「删除线 + 空圈」且留在剩余列表。已在单独的 session 里修好并部署到 Cypress（`omnifocus-mcp-sync` 仓库）。
 
 ### 2. 真调一次模型
 
@@ -77,7 +76,7 @@ OmniFocus 的 MCP 服务器是用户自己的，源码在私有仓库 `Wenhan129
 
 ### 3. 定时运行和部署
 
-心跳白天每 5 分钟一次，简报每天早上 7 点（温哥华时间）。跑在用户的服务器上，用 Docker。对外形态还没定（PRD 待定问题 8）：自己包办定时和 Telegram，还是做成 MCP server 让 n8n 或 Hermes 调用。动手前给用户出选择题。
+心跳间隔可变：1 分钟起，安静一次翻倍，白天封顶 15 分钟、夜里 60 分钟，有动静回到 1 分钟（PRD「成本控制」）。简报每天早上 7 点（温哥华时间）。跑在用户的服务器上，用 Docker。对外形态还没定（PRD 待定问题 8）：自己包办定时和 Telegram，还是做成 MCP server 让 n8n 或 Hermes 调用。动手前给用户出选择题。
 
 ### 4. Telegram 入口
 
@@ -101,7 +100,7 @@ src/homecenter/
   ledger.py           账：things、links、pending，加简报记录（SQLite）
   kinds.py            种类 = 提取哪些字段 + 分发到哪些 app 的模板；内置 todo
   dispatch.py         识别 → 计划 → 确认一次 → 各 app 建 → 记关联；失败的进 pending
-  sync.py             心跳：看 → 比 → 传 → 记；全部一致才记账；不调用模型
+  sync.py             心跳：看 → 比 → 传（被拒就撤回）→ 记；全部一致才记账；不调用模型
   llm.py              只有这里调用模型
   brief/              简报：来源、步骤、目的地三种积木，LangGraph 串起来
   cli.py              add、sync、brief、login、blocks
@@ -109,13 +108,15 @@ tests/                test_core.py（分发、同步、适配器），test_brief
 docs/diagrams/        架构图；改 build.py 后运行 python build.py && node render.cjs
 ```
 
-心跳的几条规则是有意的，不要改掉：某处连不上就跳过；写失败不记账、下次重试；冲突时按 `[sync] priority`（默认 OmniFocus）；「不见了」不传播给其他 app；状态说不准就不动。
+心跳的几条规则是有意的，不要改掉：某处连不上就跳过；写失败不记账、下次重试；某 app 永远不接受的改动撤回到它的状态；冲突时按 `[sync] priority`（默认 OmniFocus）；「不见了」不传播给其他 app；状态说不准就不动。
 
 ## 外部留下的东西
 
 - Craft 里的文档「homecenter 架构与配置」是给用户看的架构说明，带三张图。架构有变时同步更新它。
 - Craft 的测试文档里有几页测试用的简报和一页「同步实验」，留着。
-- OmniFocus 服务器上有一个名为 `probe` 的未登录客户端注册，是探查时留下的，无害，用户已知道。
+- OmniFocus 服务器上有一个名为 `probe` 的未登录客户端注册，是探查时留下的，无害，用户已知道。另有两个名为 `homecenter` 的注册，本机令牌用的是 2026-12-27 那个。
+- OmniFocus 项目 `homecenter-test` 和里面的虚构任务（含每日重复的测试E、测试F）是验证用的，留着。
+- Craft「homecenter 架构与配置」还没写进「被拒就撤回」这一步。
 
 ## 做 Craft 相关改动时省时间的事实
 

@@ -18,6 +18,8 @@ class Task:
     due: date | None = None
     planned: date | None = None
     defer: date | None = None
+    repeats: bool = False
+    completed: date | None = None
 
     @property
     def is_project_root(self) -> bool:
