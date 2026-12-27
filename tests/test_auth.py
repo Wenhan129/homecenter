@@ -199,3 +199,26 @@ def test_a_login_demand_is_not_logged_as_an_oauth_error_but_other_errors_are(cap
         except Exception:
             log.exception("OAuth flow error")
     assert [r.exc_info[1].__class__.__name__ for r in caplog.records] == ["RuntimeError"]
+
+
+def test_marking_expired_waits_for_a_concurrent_save_and_keeps_its_tokens(tmp_path):
+    import fcntl
+    import threading
+
+    path = _token_file(tmp_path, obtained_at=time.time(), refresh="r1")
+    storage = FileTokenStorage(path)
+    lock = open(path.parent / ".tasks.json.lock", "a")
+    fcntl.flock(lock, fcntl.LOCK_EX)  # another process is in the middle of saving
+    marker = threading.Thread(target=storage.mark_expired)
+    marker.start()
+    time.sleep(0.2)
+    assert marker.is_alive()  # waits instead of reading the file now
+    data = json.loads(path.read_text())
+    data["tokens"]["refresh_token"] = "r2"  # the other process's rotated token
+    storage._write(data)
+    fcntl.flock(lock, fcntl.LOCK_UN)
+    lock.close()
+    marker.join(5)
+    saved = json.loads(path.read_text())
+    assert saved["tokens"]["refresh_token"] == "r2"
+    assert saved["obtained_at"] + 3600 <= 1.0

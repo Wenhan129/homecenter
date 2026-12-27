@@ -6,6 +6,7 @@ that the stored refresh token keeps unattended runs working.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -82,12 +83,22 @@ class FileTokenStorage:
             os.unlink(tmp)
             raise
 
+    def _update(self, change) -> None:
+        """Read, change and write back under an exclusive lock, so a process that refreshed
+        at the same moment cannot have its new tokens overwritten with stale ones."""
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self._path.parent / f".{self._path.name}.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = change(self._read())
+            if data is not None:
+                self._write(data)
+
     async def get_tokens(self) -> OAuthToken | None:
         raw = self._read().get("tokens")
         return OAuthToken.model_validate(raw) if raw else None
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
-        self._write({**self._read(), "tokens": tokens.model_dump(mode="json"), "obtained_at": time.time()})
+        self._update(lambda d: {**d, "tokens": tokens.model_dump(mode="json"), "obtained_at": time.time()})
 
     def expires_at(self) -> float | None:
         """When the stored access token stops working. Unknown counts as long expired: 1.0,
@@ -104,16 +115,15 @@ class FileTokenStorage:
         return bool((self._read().get("tokens") or {}).get("refresh_token"))
 
     def mark_expired(self) -> None:
-        data = self._read()
-        if data.get("tokens"):
-            self._write({**data, "obtained_at": _EXPIRED - data["tokens"].get("expires_in", 0)})
+        self._update(lambda d: {**d, "obtained_at": _EXPIRED - d["tokens"].get("expires_in", 0)}
+                     if d.get("tokens") else None)
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
         raw = self._read().get("client")
         return OAuthClientInformationFull.model_validate(raw) if raw else None
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
-        self._write({**self._read(), "client": client_info.model_dump(mode="json")})
+        self._update(lambda d: {**d, "client": client_info.model_dump(mode="json")})
 
 
 async def _print_authorize_url(url: str) -> None:
