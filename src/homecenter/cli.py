@@ -148,7 +148,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "blocks":
         return _print_blocks()
     try:
-        cfg = load_config(args.config)
+        cfg = load_config(args.config, servers=[args.server] if args.command == "login" else None)
         today = datetime.now(cfg.timezone).date()
         if args.command == "login":
             asyncio.run(_login(cfg, args.server))

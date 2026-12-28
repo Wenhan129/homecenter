@@ -23,7 +23,7 @@
 
 | 部分 | 状态 |
 |---|---|
-| 分发、心跳、账 | 完成；75 个测试通过（用假 app）；心跳对着真实 OmniFocus 和 Craft 双向跑通过 |
+| 分发、心跳、账 | 完成；77 个测试通过（用假 app）；心跳对着真实 OmniFocus 和 Craft 双向跑通过 |
 | Craft 适配器 | 完成；心跳对着真实 Craft 页面双向跑通过 |
 | 每日简报 | 完成；对着真实 Craft 发布过；任务块会登记进账 |
 | OmniFocus 适配器 | 完成；2026-12-27 登录成功，读、建、双向勾选、重复任务都对着真实数据验证过 |
@@ -38,7 +38,7 @@
 
 ```bash
 uv sync
-uv run pytest                       # 应该是 75 passed
+uv run pytest                       # 应该是 77 passed
 cp config.example.toml config.toml  # 按需修改
 export CRAFT_MCP_URL=...            # 向用户要，不要写进文件
 export ANTHROPIC_API_KEY=...        # 仅当 config.toml 里 [llm] enabled = true
@@ -54,7 +54,7 @@ uv run homecenter sync
 ### 1. OmniFocus 登录与真实数据验证（2026-12-27 已完成）
 
 - 连接器跑在 Cypress（`ssh wenhan@Cypress`）上，systemd 服务 `omnifocus-mcp-http.service`，环境变量在 `~/.config/omnifocus-mcp/http.env` 和 `sync.env`。`OMNIFOCUS_HTTP_ALLOWED_REDIRECTS` 已含两个地址。
-- 本机 `config.toml` 的 `redirect_uri` 是 `https://omnifocus.luckycoffee.cc/homecenter/callback`；令牌在 `data/tokens/omnifocus.json`。用户的 `CRAFT_MCP_URL` 在 `~/.config/homecenter/env`（600），由 `~/.zshenv` 加载。`login` 也要求它已设置（读配置时展开所有服务器地址）。
+- 本机 `config.toml` 的 `redirect_uri` 是 `https://omnifocus.luckycoffee.cc/homecenter/callback`；令牌在 `data/tokens/omnifocus.json`。用户的 `CRAFT_MCP_URL` 在 `~/.config/homecenter/env`（600），由 `~/.zshenv` 加载。`login` 只读要登录的那个服务器的配置，不需要它。
 - 本机 uv 的全局设置指向公司内网镜像，不在内网时 `uv sync` 会失败：用 `UV_DEFAULT_INDEX=https://pypi.org/simple uv sync`，之后 `uv run --no-sync ...`。
 - 写入验证用 `data/config.test.toml`（不进仓库）：简报只收 OmniFocus 项目 `homecenter-test` 的任务，发到 Craft 文档「homecenter 临时测试（可删）」。测试任务都是虚构的（测试C–F）。
 - 验证结果：`brief --dry-run` 逐行核对没有漏读读错；`add` 建任务并取到 id；OmniFocus 勾 → Craft 跟着勾；Craft 勾 → OmniFocus 完成；重复任务见下。
@@ -70,7 +70,11 @@ uv run homecenter sync
 - 写令牌文件先写临时文件再替换，心跳和简报同时换令牌也不会写坏；连接器对刚换掉的刷新令牌有 60 秒宽限，两个同时换都能成功。
 - 实测：旧文件 → 自动换新并存下；马上再跑不重复换；把 `obtained_at` 往前改 2 小时 → 用存下的新刷新令牌再换成功；放一个假的访问令牌 → 401 后重试换新成功。
 
-**OmniFocus 的延迟**：连接器从 Omni Sync Server 读，缓存最多 30 秒。慢在 app：改动要等 app 上传；连接器写入不会触发 Omni 的推送，app 要等自己定时同步才拉到。Mac 上可以用 AppleScript `tell application "OmniFocus" to tell default document to synchronize` 立刻同步（用户还没决定要不要装定时任务）。
+**OmniFocus 的延迟**：连接器从 Omni Sync Server 读，缓存最多 30 秒。慢在 app：改动要等 app 上传；连接器写入不会触发 Omni 的推送，app 要等自己定时同步才拉到。Mac 上可以用 AppleScript `tell application "OmniFocus" to tell default document to synchronize` 立刻同步。
+
+**Mac 定时同步（2026-12-28 已装）**：`~/Library/LaunchAgents/local.homecenter.omnifocus-sync.plist`，每 120 秒在 OmniFocus 开着时运行上面那句（不会启动它），日志在 `~/Library/Logs/homecenter-omnifocus-sync.log`。卸载：`launchctl bootout gui/$(id -u)/local.homecenter.omnifocus-sync` 再删掉这个文件。第一次运行时用户在 macOS 里允许了 osascript 控制 OmniFocus。实验：homecenter 经连接器建一条测试任务，Mac 4–33 秒内被定时任务拉到；Mac 同步完会经 Omni 的推送叫醒 iPhone，iPhone 没刷新也出现了（只观察了一次）。前提是 Mac 醒着、OmniFocus 开着。考虑过改成「Cypress 有改动时经 SSH 通知 Mac 立刻同步」（Mac 主动连 Cypress 等消息），用户决定保持每 2 分钟：工作时挂公司 VPN 可能连不上 Cypress 的 SSH，而定时同步只需要连得上 Omni 的同步服务器。
+
+**为什么不让连接器自己发推送（2026-12-27 调研，已决定不做）**：推送服务器是 `push.omnigroup.com:443`。本地反汇编 OmniFocus 4.10.3 的 `XMLData.framework` 看到：`GET /push?groupID=…&deviceID=…&payload=…&pushBack=…`，没有请求体，也没有鉴权头。群组 ID 在同步数据库的设置项 `OFMRemoteNotificationGroupID` 里，连接器读得到。但 `deviceID` 必须是向 `/register-device` 登记过的设备，连接器没有。真要发，就是冒充 OmniFocus 调 Omni 没公开、明确不支持第三方的接口，而且 Omni 警告可能弄坏数据库，所以没有试发。改用上面的 Mac 定时同步，让真正登记过的 app 去发推送。
 
 **连接器的完成写法**：连接器原来完成任务时只整条重写任务、不更新上级项目，app 里会显示「删除线 + 空圈」且留在剩余列表。已在单独的 session 里修好并部署到 Cypress（`omnifocus-mcp-sync` 仓库）。
 
@@ -120,7 +124,6 @@ docs/diagrams/        架构图；改 build.py 后运行 python build.py && node
 - Craft 的测试文档里有几页测试用的简报和一页「同步实验」，留着。
 - OmniFocus 服务器上有一个名为 `probe` 的未登录客户端注册，是探查时留下的，无害，用户已知道。另有两个名为 `homecenter` 的注册，本机令牌用的是 2026-12-27 那个。
 - OmniFocus 项目 `homecenter-test` 和里面的虚构任务（含每日重复的测试E、测试F）是验证用的，留着。
-- Craft「homecenter 架构与配置」还没写进「被拒就撤回」这一步。
 
 ## 做 Craft 相关改动时省时间的事实
 

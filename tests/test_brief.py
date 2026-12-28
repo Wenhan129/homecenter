@@ -350,3 +350,26 @@ def test_config_refuses_an_unset_secret(monkeypatch):
     monkeypatch.delenv("CRAFT_MCP_URL", raising=False)
     with pytest.raises(ValueError, match="CRAFT_MCP_URL"):
         load_config(Path(__file__).parent.parent / "config.example.toml")
+
+
+def test_loading_only_some_servers_needs_only_their_secrets(monkeypatch):
+    # Logging in to OmniFocus has nothing to do with the Craft link.
+    monkeypatch.delenv("CRAFT_MCP_URL", raising=False)
+    cfg = load_config(Path(__file__).parent.parent / "config.example.toml", servers=["omnifocus"])
+    assert list(cfg.servers) == ["omnifocus"]
+    with pytest.raises(ValueError, match=r"\[servers.nowhere\]"):
+        load_config(Path(__file__).parent.parent / "config.example.toml", servers=["nowhere"])
+
+
+def test_login_does_not_ask_for_other_servers_secrets(monkeypatch):
+    from homecenter import cli
+
+    monkeypatch.delenv("CRAFT_MCP_URL", raising=False)
+    logged_in = []
+
+    async def fake_login(cfg, name):
+        logged_in.append((name, list(cfg.servers)))
+
+    monkeypatch.setattr(cli, "_login", fake_login)
+    cli.main(["--config", str(Path(__file__).parent.parent / "config.example.toml"), "login", "omnifocus"])
+    assert logged_in == [("omnifocus", ["omnifocus"])]
