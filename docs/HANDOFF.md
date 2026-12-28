@@ -23,14 +23,14 @@
 
 | 部分 | 状态 |
 |---|---|
-| 分发、心跳、账 | 完成；77 个测试通过（用假 app）；心跳对着真实 OmniFocus 和 Craft 双向跑通过 |
+| 分发、心跳、账 | 完成；86 个测试通过（用假 app）；心跳对着真实 OmniFocus 和 Craft 双向跑通过 |
 | Craft 适配器 | 完成；心跳对着真实 Craft 页面双向跑通过 |
 | 每日简报 | 完成；对着真实 Craft 发布过；任务块会登记进账 |
 | OmniFocus 适配器 | 完成；2026-12-27 登录成功，读、建、双向勾选、重复任务都对着真实数据验证过 |
-| 模型调用（识别、挑前三件） | 代码完成；**没有 API key，一次都没真调过** |
+| 模型调用（识别、挑前三件） | 2026-12-28 真调通：Haiku 5.5，识别日期正确、前三件合理；4 次调用 $0.00085，估每月约 $0.04（低于 PRD 的 $0.25）。正式运行已打开（`[llm] enabled = true`，前三件由模型挑，失败时按紧急程度）。key 是 Console 个人 key（`sk-ant-usr-` 开头，扣 Max 附带的每月 $100 API 额度），在 `~/.config/homecenter/env`；**个人 key 约 30 天过期（这把到 2027-01-27 左右）**，到期前换新或改用服务账号的 key |
 | RSS 来源 | 代码完成；没抓过真实的源 |
 | 入口 | 只有命令行 |
-| 定时运行、部署 | 没做 |
+| 定时运行、部署 | 先跑在用户的 Mac 上（`homecenter run` + launchd，正式配置，2026-12-28 起）；Cypress/Docker 没做 |
 | 事件带动的同步（如付款到账 → 任务完成） | 没做 |
 | YNAB 等第二个扩展例子 | 没做 |
 
@@ -38,7 +38,7 @@
 
 ```bash
 uv sync
-uv run pytest                       # 应该是 77 passed
+uv run pytest                       # 应该是 86 passed
 cp config.example.toml config.toml  # 按需修改
 export CRAFT_MCP_URL=...            # 向用户要，不要写进文件
 export ANTHROPIC_API_KEY=...        # 仅当 config.toml 里 [llm] enabled = true
@@ -56,7 +56,7 @@ uv run homecenter sync
 - 连接器跑在 Cypress（`ssh wenhan@Cypress`）上，systemd 服务 `omnifocus-mcp-http.service`，环境变量在 `~/.config/omnifocus-mcp/http.env` 和 `sync.env`。`OMNIFOCUS_HTTP_ALLOWED_REDIRECTS` 已含两个地址。
 - 本机 `config.toml` 的 `redirect_uri` 是 `https://omnifocus.luckycoffee.cc/homecenter/callback`；令牌在 `data/tokens/omnifocus.json`。用户的 `CRAFT_MCP_URL` 在 `~/.config/homecenter/env`（600），由 `~/.zshenv` 加载。`login` 只读要登录的那个服务器的配置，不需要它。
 - 本机 uv 的全局设置指向公司内网镜像，不在内网时 `uv sync` 会失败：用 `UV_DEFAULT_INDEX=https://pypi.org/simple uv sync`，之后 `uv run --no-sync ...`。
-- 写入验证用 `data/config.test.toml`（不进仓库）：简报只收 OmniFocus 项目 `homecenter-test` 的任务，发到 Craft 文档「homecenter 临时测试（可删）」。测试任务都是虚构的（测试C–F）。
+- 写入验证用 `data/config.test.toml`（不进仓库），它的账在 `data-test/`（与正式账分开；`data-test/tokens` 是指向 `data/tokens` 的链接，令牌共用）：简报只收 OmniFocus 项目 `homecenter-test` 的任务，发到 Craft 文档「homecenter 临时测试（可删）」。测试任务都是虚构的（测试C–F）。
 - 验证结果：`brief --dry-run` 逐行核对没有漏读读错；`add` 建任务并取到 id；OmniFocus 勾 → Craft 跟着勾；Craft 勾 → OmniFocus 完成；重复任务见下。
 - 修掉的 bug：同时连两个服务器时退出崩溃（关闭顺序要和打开相反）；重复任务（见下）。
 
@@ -84,7 +84,13 @@ uv run homecenter sync
 
 ### 3. 定时运行和部署
 
-心跳间隔可变：1 分钟起，安静一次翻倍，白天封顶 15 分钟、夜里 60 分钟，有动静回到 1 分钟（PRD「成本控制」）。简报每天早上 7 点（温哥华时间）。跑在用户的服务器上，用 Docker。对外形态还没定（PRD 待定问题 8）：自己包办定时和 Telegram，还是做成 MCP server 让 n8n 或 Hermes 调用。动手前给用户出选择题。
+**已在 Mac 上跑起来（2026-12-28）**：`homecenter run` 常驻，`deploy/macos/install.sh` 装成 launchd agent（`local.homecenter.run`，开机自启、退出自动重启），日志 `~/Library/Logs/homecenter.log`，`install.sh uninstall` 卸载。用正式 `config.toml`，简报发到 Craft 每日笔记。
+- 心跳间隔可变：1 分钟起，安静一次翻倍，白天封顶 15 分钟、夜里 60 分钟（`schedule.py`）。以下情况回到 1 分钟：传过去了变化、写入失败或被拒、有待补建、有新的事进账（如另一个进程 `add`）、刚发了或推迟了简报。
+- 简报每天 7 点（配置的时区，现在是温哥华）起发一次；电脑 7 点在睡觉就醒来后补发。定时运行时有任何服务器连不上就推迟、下一拍再试，不记成已发（手动 `homecenter brief` 照旧能发多少发多少）。
+- 这是起因：Mac 合盖时每 15 分钟会「暗唤醒」约 10 秒，第一次运行就在这种半醒状态下连 OmniFocus 失败，却把一份没有任务的简报发了出去。已修，并手动重发了当天的简报。睡眠用墙上时钟计算，醒来后按时继续。
+- 已知：Mac 是公司电脑，睡着或挂 VPN 时可能连不上。之后搬到 Cypress（Docker）。
+
+原计划跑在用户的服务器上，用 Docker。对外形态还没定（PRD 待定问题 8）：自己包办定时和 Telegram，还是做成 MCP server 让 n8n 或 Hermes 调用。动手前给用户出选择题。
 
 ### 4. Telegram 入口
 
