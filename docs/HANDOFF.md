@@ -72,7 +72,7 @@ uv run homecenter sync
 
 **OmniFocus 的延迟**：连接器从 Omni Sync Server 读，缓存最多 30 秒。慢在 app：改动要等 app 上传；连接器写入不会触发 Omni 的推送，app 要等自己定时同步才拉到。Mac 上可以用 AppleScript `tell application "OmniFocus" to tell default document to synchronize` 立刻同步。
 
-**Mac 定时同步（2026-12-28 已装）**：`~/Library/LaunchAgents/local.homecenter.omnifocus-sync.plist`，每 120 秒在 OmniFocus 开着时运行上面那句（不会启动它），日志在 `~/Library/Logs/homecenter-omnifocus-sync.log`。卸载：`launchctl bootout gui/$(id -u)/local.homecenter.omnifocus-sync` 再删掉这个文件。第一次运行时用户在 macOS 里允许了 osascript 控制 OmniFocus。实验：homecenter 经连接器建一条测试任务，Mac 4–33 秒内被定时任务拉到；Mac 同步完会经 Omni 的推送叫醒 iPhone，iPhone 没刷新也出现了（只观察了一次）。前提是 Mac 醒着、OmniFocus 开着。
+**Mac 定时同步（2026-12-28 已装）**：`~/Library/LaunchAgents/local.homecenter.omnifocus-sync.plist`，每 120 秒在 OmniFocus 开着时运行上面那句（不会启动它），日志在 `~/Library/Logs/homecenter-omnifocus-sync.log`。卸载：`launchctl bootout gui/$(id -u)/local.homecenter.omnifocus-sync` 再删掉这个文件。第一次运行时用户在 macOS 里允许了 osascript 控制 OmniFocus。实验：homecenter 经连接器建一条测试任务，Mac 4–33 秒内被定时任务拉到；Mac 同步完会经 Omni 的推送叫醒 iPhone，iPhone 没刷新也出现了（只观察了一次）。前提是 Mac 醒着、OmniFocus 开着。考虑过改成「Cypress 有改动时经 SSH 通知 Mac 立刻同步」（Mac 主动连 Cypress 等消息），用户决定保持每 2 分钟：工作时挂公司 VPN 可能连不上 Cypress 的 SSH，而定时同步只需要连得上 Omni 的同步服务器。
 
 **为什么不让连接器自己发推送（2026-12-27 调研，已决定不做）**：推送服务器是 `push.omnigroup.com:443`。本地反汇编 OmniFocus 4.10.3 的 `XMLData.framework` 看到：`GET /push?groupID=…&deviceID=…&payload=…&pushBack=…`，没有请求体，也没有鉴权头。群组 ID 在同步数据库的设置项 `OFMRemoteNotificationGroupID` 里，连接器读得到。但 `deviceID` 必须是向 `/register-device` 登记过的设备，连接器没有。真要发，就是冒充 OmniFocus 调 Omni 没公开、明确不支持第三方的接口，而且 Omni 警告可能弄坏数据库，所以没有试发。改用上面的 Mac 定时同步，让真正登记过的 app 去发推送。
 
