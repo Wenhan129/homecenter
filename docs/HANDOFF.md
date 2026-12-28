@@ -23,11 +23,11 @@
 
 | 部分 | 状态 |
 |---|---|
-| 分发、心跳、账 | 完成；85 个测试通过（用假 app）；心跳对着真实 OmniFocus 和 Craft 双向跑通过 |
+| 分发、心跳、账 | 完成；86 个测试通过（用假 app）；心跳对着真实 OmniFocus 和 Craft 双向跑通过 |
 | Craft 适配器 | 完成；心跳对着真实 Craft 页面双向跑通过 |
 | 每日简报 | 完成；对着真实 Craft 发布过；任务块会登记进账 |
 | OmniFocus 适配器 | 完成；2026-12-27 登录成功，读、建、双向勾选、重复任务都对着真实数据验证过 |
-| 模型调用（识别、挑前三件） | 代码完成；**没有 API key，一次都没真调过** |
+| 模型调用（识别、挑前三件） | 2026-12-28 真调通：Haiku 5.5，识别日期正确、前三件合理；4 次调用 $0.00085，估每月约 $0.04（低于 PRD 的 $0.25）。正式运行已打开（`[llm] enabled = true`，前三件由模型挑，失败时按紧急程度）。key 是 Console 个人 key（`sk-ant-usr-` 开头，扣 Max 附带的每月 $100 API 额度），在 `~/.config/homecenter/env`；**个人 key 约 30 天过期（这把到 2027-01-27 左右）**，到期前换新或改用服务账号的 key |
 | RSS 来源 | 代码完成；没抓过真实的源 |
 | 入口 | 只有命令行 |
 | 定时运行、部署 | 先跑在用户的 Mac 上（`homecenter run` + launchd，正式配置，2026-12-28 起）；Cypress/Docker 没做 |
@@ -38,7 +38,7 @@
 
 ```bash
 uv sync
-uv run pytest                       # 应该是 85 passed
+uv run pytest                       # 应该是 86 passed
 cp config.example.toml config.toml  # 按需修改
 export CRAFT_MCP_URL=...            # 向用户要，不要写进文件
 export ANTHROPIC_API_KEY=...        # 仅当 config.toml 里 [llm] enabled = true

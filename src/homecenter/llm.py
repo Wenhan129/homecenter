@@ -95,7 +95,10 @@ class Llm:
         )
         response = await self._client.messages.parse(
             model=self._model,
-            max_tokens=1000,
+            # A short classification: little thinking, and room for what thinking there is
+            # (it counts toward max_tokens; a tight cap cuts the answer off).
+            max_tokens=2000,
+            output_config={"effort": "low"},
             messages=[{"role": "user", "content": request}],
             output_format=_Recognised,
         )

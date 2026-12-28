@@ -511,3 +511,28 @@ async def test_a_repeating_task_finished_today_cannot_be_reopened_from_elsewhere
     assert await of.set_state([(link, OPEN)]) == {link.ref}
     assert link.ref in of.refused
     assert not [c for c in server.calls if c[0] == "edit_item"]
+
+
+async def test_recognising_asks_for_little_thinking_and_leaves_room_for_it():
+    # Haiku 5.5 thinks by default and its thinking counts toward max_tokens; a short
+    # classification needs little of it, and a tight cap would cut the answer off.
+    from homecenter.kinds import load_kinds
+    from homecenter.llm import Llm, _Field, _Recognised
+
+    sent = {}
+
+    class FakeMessages:
+        async def parse(self, **kwargs):
+            sent.update(kwargs)
+
+            class R:
+                stop_reason = "end_turn"
+                parsed_output = _Recognised(kind="todo", fields=[_Field(name="title", value="给虚构的盆栽换土")])
+            return R()
+
+    llm = Llm.__new__(Llm)
+    llm._client, llm._model, llm._preferences = type("C", (), {"messages": FakeMessages()})(), "m", ""
+    kinds = list(load_kinds([], {"omnifocus"}).values())
+    assert await llm.recognise("给虚构的盆栽换土", kinds, DAY) == ("todo", {"title": "给虚构的盆栽换土"})
+    assert sent["output_config"] == {"effort": "low"}
+    assert sent["max_tokens"] >= 2000
