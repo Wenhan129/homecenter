@@ -132,6 +132,10 @@ class Ledger:
         with self._db:
             self._db.execute("DELETE FROM links WHERE app = ? AND container = ?", (app, container))
 
+    def last_thing_id(self) -> int:
+        """Grows whenever a thing is added, from any process (an `add` while `run` runs)."""
+        return self._db.execute("SELECT COALESCE(MAX(id), 0) FROM things").fetchone()[0]
+
     def title_of(self, thing_id: int) -> str:
         row = self._db.execute("SELECT title FROM things WHERE id = ?", (thing_id,)).fetchone()
         return row[0] if row else ""

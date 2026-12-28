@@ -254,6 +254,11 @@ class McpServer:
         transport = streamable_http_client(self._server.url, http_client=http)
         self._client = await self._stack.enter_async_context(Client(transport))
 
+    @property
+    def unavailable(self) -> str | None:
+        """Why the last connect failed, or None if connected (or never tried)."""
+        return self._unavailable if self._client is None else None
+
     async def call(self, tool: str, arguments: dict) -> str:
         """Call a tool and return its text output. Raises McpError on a tool error."""
         if self._client is None:
